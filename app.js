@@ -1,0 +1,286 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { GestureReader } from './gestures.js';
+import { skinAtHands } from './skin.js';
+import { Finder } from './finder.js';
+
+const $ = id => document.getElementById(id);
+const say = text => { if ($('state').textContent !== text) $('state').textContent = text; };
+
+/* ---------- Scene ---------- */
+const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 50);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+sun.position.set(3, 6, 4);
+scene.add(sun);
+const below = new THREE.DirectionalLight(0xd5ecf7, 2.4); // lights the underside when tilted up
+below.position.set(-1, -5, 3);
+scene.add(below);
+
+const shade = document.createElement('canvas');
+shade.width = shade.height = 128;
+{ const g = shade.getContext('2d'), r = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  r.addColorStop(0, 'rgba(16,33,43,.42)'); r.addColorStop(1, 'rgba(16,33,43,0)');
+  g.fillStyle = r; g.fillRect(0, 0, 128, 128); }
+const shadow = new THREE.Mesh(new THREE.PlaneGeometry(4, 4),
+  new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(shade), transparent: true, depthWrite: false }));
+shadow.rotation.x = -Math.PI / 2; shadow.position.y = -1.5;
+scene.add(shadow);
+
+const pivot = new THREE.Group();
+scene.add(pivot);
+
+/* ---------- Drone ---------- */
+// The model's own clips drive everything: "hover" loops all the time and the
+// opening half of "exploded_view" is scrubbed by the open amount.
+let mixer = null, parts = [];
+const OPEN_FROM = 0.35, OPEN_TO = 2.1;
+
+async function loadDrone() {
+  const res = await fetch('drone.glb');
+  if (!res.ok) throw new Error('drone.glb ' + res.status);
+  const reader = res.body.getReader(), chunks = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value); got += value.length;
+    say(`Loading the drone: ${(got / 1e6).toFixed(1)} MB`);
+  }
+  const bytes = new Uint8Array(got);
+  let at = 0;
+  for (const c of chunks) { bytes.set(c, at); at += c.length; }
+
+  const tl = new THREE.TextureLoader();
+  const tex = async (file, color) => {
+    const t = await tl.loadAsync(file);
+    t.flipY = false; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4;
+    if (color) t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  };
+  const [gltf, base, normal, mr, ao] = await Promise.all([
+    new GLTFLoader().parseAsync(bytes.buffer, ''), tex('base.jpg', true), tex('normal.jpg'), tex('mr.jpg'), tex('ao.jpg')]);
+
+  const material = new THREE.MeshStandardMaterial({
+    map: base, normalMap: normal, roughnessMap: mr, metalnessMap: mr, roughness: 1, metalness: 1,
+    aoMap: ao, side: THREE.DoubleSide });
+  gltf.scene.traverse(o => { if (o.isMesh) { o.material = material; o.frustumCulled = false; } });
+  gltf.scene.scale.setScalar(10);
+  gltf.scene.position.y = -1.6;
+  pivot.add(gltf.scene);
+
+  const moves = track => {
+    const n = track.getValueSize(), v = track.values;
+    for (let i = n; i < v.length; i++) if (Math.abs(v[i] - v[i % n]) > 1e-3) return true;
+    return false;
+  };
+  const clip = name => gltf.animations.find(a => a.name === name);
+  const hover = clip('hover'), burst = clip('exploded_view');
+  // Keep the constant height track of the body too: it sets the hover position.
+  hover.tracks = hover.tracks.filter(t => moves(t));
+  const busy = new Set(hover.tracks.map(t => t.name));
+  parts = burst.tracks.filter(t => moves(t) && !busy.has(t.name) && !t.name.endsWith('.scale')).map(t => {
+    const [node, prop] = t.name.split('.');
+    return { target: gltf.scene.getObjectByName(node)[prop], curve: t.createInterpolant() };
+  });
+  mixer = new THREE.AnimationMixer(gltf.scene);
+  mixer.clipAction(hover).play();
+}
+
+/* ---------- Motion ---------- */
+const goal = { yaw: 0.6, open: 0, tilt: 0.3 };
+const now = { yaw: 0.6, open: 0, tilt: 0.3 }, speed = { yaw: 0, open: 0, tilt: 0 };
+// Critically damped spring: smooth start, smooth stop, no overshoot.
+function ease(key, w, dt) {
+  const d = now[key] - goal[key], k = Math.exp(-w * dt), c = (speed[key] + w * d) * dt;
+  now[key] = goal[key] + (d + c) * k;
+  speed[key] = (speed[key] - w * c) * k;
+}
+function size() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+addEventListener('resize', size); size();
+
+let last = performance.now(), slow = 0;
+function frame(t) {
+  requestAnimationFrame(frame);
+  // If frames stay slow, draw fewer pixels instead of stuttering.
+  slow = Math.max(0, slow + (t - last > 28 ? 1 : -1));
+  if (slow > 45 && renderer.getPixelRatio() > 0.8 && !document.hidden) {
+    renderer.setPixelRatio(Math.max(0.75, renderer.getPixelRatio() * 0.75)); size(); slow = 0;
+  }
+  step(Math.min(0.05, (t - last) / 1000)); last = t;
+}
+function step(dt) {
+  ease('yaw', 8, dt); ease('open', 5, dt); ease('tilt', 8, dt);
+  const o = Math.min(1, Math.max(0, now.open));
+  if (mixer) {
+    mixer.update(dt);
+    for (const p of parts) p.target.fromArray(p.curve.evaluate(OPEN_FROM + o ** 1.4 * (OPEN_TO - OPEN_FROM)));
+  }
+  pivot.rotation.y = now.yaw;
+  shadow.material.opacity = (1 - 0.35 * o) * Math.min(1, Math.max(0, now.tilt * 8 + 0.4)); // no ground from below
+  const narrow = Math.max(1, 1.45 / camera.aspect);
+  const far = (4.3 + 2.0 * o + 1.7 * Math.sin(now.tilt) ** 2) * narrow, y = -0.22 + 0.36 * o;
+  camera.position.set(0, y + far * Math.sin(now.tilt), far * Math.cos(now.tilt));
+  camera.lookAt(0, y, 0);
+  renderer.render(scene, camera);
+}
+
+// From almost straight below to almost straight above.
+const limitTilt = v => Math.min(1.4, Math.max(-1.2, v));
+
+/* ---------- Mouse and touch ---------- */
+let travel = 0;
+$('view').addEventListener('pointerdown', e => { travel = 0; $('view').setPointerCapture(e.pointerId); });
+$('view').addEventListener('pointermove', e => {
+  if (!e.buttons) return;
+  travel += Math.abs(e.movementX) + Math.abs(e.movementY);
+  goal.yaw += e.movementX * 0.009;
+  goal.tilt = limitTilt(goal.tilt + e.movementY * 0.006);
+});
+$('view').addEventListener('dblclick', () => fullscreen());
+addEventListener('keydown', e => { if (e.key === 'Escape' && running) stop(); });
+
+/* ---------- Hand tracking ---------- */
+const reader = new GestureReader();
+const zoomed = document.createElement('canvas');
+let finder = null, viewMoved = false;
+const TEXT = { open: 'Opening', close: 'Closed', left: 'Turning left', right: 'Turning right', up: 'Tilting up', down: 'Tilting down',
+  hold: 'One hand seen. Move it left, right, up or down', wait: 'Hand seen, hold on', idle: 'Raise your hands to your chest' };
+let tracker = null, stream = null, running = false;
+
+const script = src => new Promise((ok, no) => {
+  const s = document.createElement('script');
+  s.src = src; s.onload = ok; s.onerror = () => no(new Error(src)); document.head.append(s);
+});
+async function loadTracker() {
+  if (tracker) return;
+  if (!window.Pose) await script('pose/pose.js');
+  const h = new window.Pose({ locateFile: f => new URL('pose/' + f, document.baseURI).href });
+  h.setOptions({ modelComplexity: 1, smoothLandmarks: false, enableSegmentation: false,
+    minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+  h.onResults(onBody);
+  await h.initialize();
+  // The first frame compiles shaders and is slow, so do it before we say "ready".
+  const v = $('video');
+  new Finder(v.videoWidth / v.videoHeight).draw(v, v.videoWidth, v.videoHeight, zoomed);
+  await h.send({ image: zoomed });
+  tracker = h;
+}
+
+// Raised hands are red with white arms and control the drone.
+// Lowered arms are grey and ignored. Hidden arms are not drawn.
+function drawBody(body, active, seen) {
+  const v = $('video'), c = $('marks'), x = c.getContext('2d');
+  if (c.width !== v.videoWidth || c.height !== v.videoHeight) { c.width = v.videoWidth; c.height = v.videoHeight; }
+  x.clearRect(0, 0, c.width, c.height);
+  if (!body) return;
+  const at = i => [body[i].x * c.width, body[i].y * c.height];
+  const line = (ids, color) => { x.strokeStyle = color; x.beginPath(); ids.forEach(i => x.lineTo(...at(i))); x.stroke(); };
+  const s = c.width / 640; x.lineWidth = 6 * s; x.lineJoin = x.lineCap = 'round';
+  line([11, 12], '#fff');
+  [0, 1].forEach(i => {
+    if (!seen[i]) return;
+    line([11 + i, 13 + i, 15 + i], active[i] ? '#fff' : '#8a969c');
+    const p = [15, 17, 19, 21].map(k => at(k + i));
+    x.fillStyle = active[i] ? '#e0343a' : '#8a969c';
+    x.beginPath(); x.arc(p.reduce((s, q) => s + q[0], 0) / 4, p.reduce((s, q) => s + q[1], 0) / 4, (active[i] ? 16 : 10) * s, 0, 7); x.fill();
+  });
+}
+
+function onBody(res) {
+  if (!running) return;
+  const v = $('video'), body = res.poseLandmarks ? finder.toPicture(res.poseLandmarks) : null;
+  const g = reader.read(body, v.videoWidth / v.videoHeight, performance.now(),
+    body ? skinAtHands(zoomed, res.poseLandmarks) : undefined);
+  if (g.open !== null) goal.open = g.open;
+  goal.yaw += g.turn;
+  goal.tilt = limitTilt(goal.tilt + g.tilt);
+  say(!body ? 'Step into the camera view' : g.mode === 'open' ? `Open ${Math.round(g.open * 100)}%` : TEXT[g.mode]);
+  drawBody(body, g.active, g.seen);
+  viewMoved = finder.next(body);
+}
+
+async function watch() {
+  let seen = -1;
+  while (running) {
+    const v = $('video');
+    if (!document.hidden && v.readyState >= 2 && v.currentTime !== seen) {
+      seen = v.currentTime;
+      const began = performance.now();
+      try {
+        finder.draw(v, v.videoWidth, v.videoHeight, zoomed);
+        await tracker.send({ image: zoomed });
+        // Points from the old view mean nothing in a new one: start afresh.
+        if (viewMoved) { viewMoved = false; tracker.reset(); }
+      }
+      catch (err) { console.error(err); failed('Hand tracking stopped. Click to try again.'); return; }
+      // Rest as long as the tracker worked, so the 3D view always gets its share.
+      const rest = Math.min(120, performance.now() - began);
+      if (rest > 12) await new Promise(ok => setTimeout(ok, rest));
+    }
+    await new Promise(requestAnimationFrame);
+  }
+}
+
+function stop() {
+  running = false;
+  stream?.getTracks().forEach(t => t.stop());
+  stream = null; $('video').srcObject = null;
+  $('view').classList.remove('live');
+  $('cam').hidden = true; button('Start camera');
+}
+
+function failed(text) {
+  stop(); say(text);
+  $('fail').classList.add('on'); setTimeout(() => $('fail').classList.remove('on'), 4000);
+}
+const button = (text, busy = false) => { $('start').textContent = text; $('start').disabled = busy; };
+$('start').addEventListener('click', () => { if (running) stop(); else start(); });
+const fullscreen = () => { if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {}); };
+
+let starting = false;
+async function start() {
+  if (running || starting) return;
+  starting = true;
+  try { await begin(); } finally { starting = false; }
+}
+async function begin() {
+  say('Waiting for camera permission'); button('Allow the camera', true);
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw new DOMException('', 'NotAllowedError');
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false,
+      video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 }, facingMode: 'user' } });
+  } catch (err) {
+    failed(err.name === 'NotFoundError' ? 'No camera found. You can still drag the drone.'
+      : err.name === 'NotReadableError' ? 'Another app is using the camera. Close it and try again.'
+      : 'The camera is blocked here. Allow it, or open this page in Chrome on a computer. You can still drag the drone.');
+    return;
+  }
+  try {
+    say('Loading hand tracking, about 16 MB the first time'); button('Loading hand tracking', true);
+    $('video').srcObject = stream; $('cam').hidden = false; await $('video').play(); 
+    await loadTracker();
+  } catch (err) {
+    console.error(err); failed('Hand tracking could not load. Check the connection and try again.'); return;
+  }
+  reader.reset(); finder = new Finder($('video').videoWidth / $('video').videoHeight); running = true;
+  stream.getVideoTracks()[0].onended = () => { failed('The camera was disconnected.'); };
+  $('view').classList.add('live'); button('Stop camera');
+  watch();
+}
+
+window.drone = { goal, now, step };
+loadDrone().then(() => { say('Press Start camera, or drag the drone'); button('Start camera'); })
+  .catch(err => { console.error(err); say('The drone could not load. Reload the page to try again.'); });
+if (!location.search.includes('still')) requestAnimationFrame(frame);
