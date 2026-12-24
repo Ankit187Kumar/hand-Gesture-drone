@@ -18,9 +18,9 @@ A full-screen 3D drone controlled by hand movements through the webcam. Works fr
 - `pose/`: MediaPipe Pose body tracking (Apache-2.0)
 - `drone.glb` and the `.jpg` files: drone model and its textures
 
-The camera starts by itself when the page opens; the browser asks for permission the first time. If it was refused, click the page to try again.
+The camera starts by itself when the page opens; the browser asks for permission the first time. Click the page once for full screen; the same click retries the camera if it was refused.
 
-To hide the camera preview, add `class="clean"` to `<body>` in `index.html`.
+The camera preview is hidden. Press C to show or hide it, for example to check hand positions.
 
 ## Run and deploy
 

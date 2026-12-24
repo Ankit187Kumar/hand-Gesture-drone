@@ -148,10 +148,13 @@ $('view').addEventListener('pointermove', e => {
   goal.yaw += e.movementX * 0.009;
   goal.tilt = limitTilt(goal.tilt + e.movementY * 0.006);
 });
-$('view').addEventListener('dblclick', () => fullscreen());
-// The camera starts by itself. If it was refused or stopped, a click tries again.
-$('view').addEventListener('click', () => { if (travel < 6) start(); });
-addEventListener('keydown', e => { if (e.key === 'Escape' && running) stop(); });
+// Browsers allow full screen only after a click. The camera starts by itself;
+// if it was refused or stopped, the same click tries again.
+$('view').addEventListener('click', () => { if (travel < 6) { fullscreen(); start(); } });
+addEventListener('keydown', e => {
+  if (e.key === 'Escape' && running) stop();
+  if (e.key.toLowerCase() === 'c' && !e.ctrlKey && !e.metaKey) document.body.classList.toggle('clean');
+});
 
 /* ---------- Hand tracking ---------- */
 const reader = new GestureReader();

@@ -11,7 +11,7 @@ body{margin:0;overflow:hidden;background:linear-gradient(#4f9ac6,#a9d3e8 72%,#c9
 #view.live:active{cursor:grabbing}
 /* Kept for screen readers; never visible. */
 #state{position:fixed;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none;margin:0}
-/* Camera feed, to check hand positions. Add the class "clean" to <body> to hide it. */
+/* Camera feed, to check hand positions. Hidden by the class "clean" on <body>; the C key shows or hides it. */
 #test{position:fixed;right:20px;bottom:20px;width:min(280px,44vw);display:grid;gap:10px}
 .clean #test{opacity:0;pointer-events:none}
 #cam{position:relative;aspect-ratio:16/9;border-radius:8px;overflow:hidden;background:#10212b}
@@ -20,8 +20,8 @@ body{margin:0;overflow:hidden;background:linear-gradient(#4f9ac6,#a9d3e8 72%,#c9
 /* Shown for a moment only when the camera cannot start. */
 #fail{position:fixed;left:50%;bottom:32px;width:48px;height:48px;margin-left:-24px;fill:none;stroke:#b3262b;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;opacity:0;transition:opacity .4s;pointer-events:none}
 #fail.on{opacity:1}
-</style></head><body>
-<canvas id="view" tabindex="0" role="img" aria-label="3D drone. Drag to turn it, double-click for full screen."></canvas>
+</style></head><body class="clean">
+<canvas id="view" tabindex="0" role="img" aria-label="3D drone. Drag to turn it, click for full screen."></canvas>
 <p id="state" role="status"></p>
 <div id="test">
 <div id="cam" hidden><video id="video" playsinline muted></video><canvas id="marks"></canvas></div>
