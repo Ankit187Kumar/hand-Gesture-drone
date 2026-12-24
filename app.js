@@ -149,6 +149,8 @@ $('view').addEventListener('pointermove', e => {
   goal.tilt = limitTilt(goal.tilt + e.movementY * 0.006);
 });
 $('view').addEventListener('dblclick', () => fullscreen());
+// The camera starts by itself. If it was refused or stopped, a click tries again.
+$('view').addEventListener('click', () => { if (travel < 6) start(); });
 addEventListener('keydown', e => { if (e.key === 'Escape' && running) stop(); });
 
 /* ---------- Hand tracking ---------- */
@@ -238,15 +240,13 @@ function stop() {
   stream?.getTracks().forEach(t => t.stop());
   stream = null; $('video').srcObject = null;
   $('view').classList.remove('live');
-  $('cam').hidden = true; button('Start camera');
+  $('cam').hidden = true;
 }
 
 function failed(text) {
   stop(); say(text);
   $('fail').classList.add('on'); setTimeout(() => $('fail').classList.remove('on'), 4000);
 }
-const button = (text, busy = false) => { $('start').textContent = text; $('start').disabled = busy; };
-$('start').addEventListener('click', () => { if (running) stop(); else start(); });
 const fullscreen = () => { if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {}); };
 
 let starting = false;
@@ -256,7 +256,7 @@ async function start() {
   try { await begin(); } finally { starting = false; }
 }
 async function begin() {
-  say('Waiting for camera permission'); button('Allow the camera', true);
+  say('Waiting for camera permission');
   try {
     if (!navigator.mediaDevices?.getUserMedia) throw new DOMException('', 'NotAllowedError');
     stream = await navigator.mediaDevices.getUserMedia({ audio: false,
@@ -268,19 +268,19 @@ async function begin() {
     return;
   }
   try {
-    say('Loading hand tracking, about 16 MB the first time'); button('Loading hand tracking', true);
+    say('Loading hand tracking, about 16 MB the first time');
     $('video').srcObject = stream; $('cam').hidden = false; await $('video').play(); 
     await loadTracker();
   } catch (err) {
     console.error(err); failed('Hand tracking could not load. Check the connection and try again.'); return;
   }
   reader.reset(); finder = new Finder($('video').videoWidth / $('video').videoHeight); running = true;
-  stream.getVideoTracks()[0].onended = () => { failed('The camera was disconnected.'); };
-  $('view').classList.add('live'); button('Stop camera');
+  stream.getVideoTracks()[0].onended = () => { failed('The camera was disconnected.'); setTimeout(start, 3000); };
+  $('view').classList.add('live');
   watch();
 }
 
 window.drone = { goal, now, step };
-loadDrone().then(() => { say('Press Start camera, or drag the drone'); button('Start camera'); })
+loadDrone().then(() => { start(); })
   .catch(err => { console.error(err); say('The drone could not load. Reload the page to try again.'); });
 if (!location.search.includes('still')) requestAnimationFrame(frame);

@@ -11,15 +11,12 @@ body{margin:0;overflow:hidden;background:linear-gradient(#4f9ac6,#a9d3e8 72%,#c9
 #view.live:active{cursor:grabbing}
 /* Kept for screen readers; never visible. */
 #state{position:fixed;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none;margin:0}
-/* Testing panel: camera feed and start button. Add the class "clean" to <body> to hide it. */
+/* Camera feed, to check hand positions. Add the class "clean" to <body> to hide it. */
 #test{position:fixed;right:20px;bottom:20px;width:min(280px,44vw);display:grid;gap:10px}
 .clean #test{opacity:0;pointer-events:none}
 #cam{position:relative;aspect-ratio:16/9;border-radius:8px;overflow:hidden;background:#10212b}
 #cam[hidden]{display:none}
 #cam>*{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
-#start{font:700 16px/1.2 system-ui,sans-serif;min-height:44px;border:0;border-radius:8px;background:#10212b;color:#fff;cursor:pointer}
-#start:disabled{opacity:.7;cursor:default}
-#start:focus-visible{outline:3px solid #fff;outline-offset:2px}
 /* Shown for a moment only when the camera cannot start. */
 #fail{position:fixed;left:50%;bottom:32px;width:48px;height:48px;margin-left:-24px;fill:none;stroke:#b3262b;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;opacity:0;transition:opacity .4s;pointer-events:none}
 #fail.on{opacity:1}
@@ -28,7 +25,6 @@ body{margin:0;overflow:hidden;background:linear-gradient(#4f9ac6,#a9d3e8 72%,#c9
 <p id="state" role="status"></p>
 <div id="test">
 <div id="cam" hidden><video id="video" playsinline muted></video><canvas id="marks"></canvas></div>
-<button id="start" disabled>Loading</button>
 </div>
 <svg id="fail" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h11a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM16 11l5-3v8l-5-3M2 3l20 18"/></svg>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
