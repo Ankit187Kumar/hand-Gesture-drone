@@ -11,7 +11,7 @@ A full-screen 3D drone controlled by hand movements through the webcam. Works fr
 | One hand pushed towards the camera | Zooms in |
 | Hands down | Closes and keeps flying; after 5 seconds it returns to the start position, and after 10 it performs by itself |
 
-It follows whoever raises a hand and ignores people standing with their hands down.
+It follows whoever raises a hand and ignores people standing with their hands down. That person keeps control, and everyone else is ignored, until their hands have been down for 5 seconds (`OWN_MS` in `finder.js`) or they leave the picture.
 
 Keys: C shows the camera preview, M turns sound on or off, Esc stops the camera. Sound starts after the first click.
 

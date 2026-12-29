@@ -30,7 +30,7 @@ scene.add(below);
 const shade = document.createElement('canvas');
 shade.width = shade.height = 128;
 { const g = shade.getContext('2d'), r = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-  r.addColorStop(0, 'rgba(16,33,43,.42)'); r.addColorStop(1, 'rgba(16,33,43,0)');
+  r.addColorStop(0, 'rgba(45,45,45,.30)'); r.addColorStop(1, 'rgba(45,45,45,0)');
   g.fillStyle = r; g.fillRect(0, 0, 128, 128); }
 const shadow = new THREE.Mesh(new THREE.PlaneGeometry(4, 4),
   new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(shade), transparent: true, depthWrite: false }));
@@ -290,7 +290,8 @@ function onBody(res) {
   goal.tilt = limitTilt(goal.tilt + g.tilt);
   say(!body ? 'Step into the camera view' : g.mode === 'open' ? `Open ${Math.round(g.open * 100)}%` : TEXT[g.mode]);
   drawBody(body, g.active, g.seen);
-  const next = finder.next(body, t, reader.busy, reader.unsure);
+  const next = finder.next(body, t, reader.raised, reader.busy, reader.unsure);
+  reader.owned = finder.owner;
   viewMoved = next.move;
   if (next.other) reader.swap();
 }

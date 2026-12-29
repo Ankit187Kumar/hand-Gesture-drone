@@ -8,7 +8,8 @@ const FULL = { x: 0, y: 0, w: 1, h: 1 };
 const SHAPE = 4 / 3;        // width / height of the picture given to the tracker
 const LOOK_MS = 700;        // look at each person this long when there are several
 const ALONE_MS = 4000;      // look around this seldom when there is only one
-const WAIT_MS = 1200;       // after someone lowers their hands, wait before looking away
+const OWN_MS = 5000;        // the drone stays theirs this long after they lower their hands
+const AWAY_MS = 2500;       // or until they have been out of the picture this long
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
 export class Finder {
@@ -22,7 +23,8 @@ export class Finder {
     this.covered = [];      // people already looked at
     this.fresh = true;      // the tracker is about to search, not follow
     this.keep = null;       // where the person in control was last seen
-    this.alone = false; this.busyAt = -1e9; this.since = 0; this.looks = 0;
+    this.alone = false; this.busyAt = -1e9; this.since = 0;
+    this.owner = false;     // someone has control; everybody else is ignored this.looks = 0;
     this.changed = false;   // set when control is free for a new person
   }
 
@@ -49,9 +51,12 @@ export class Finder {
       if (this.covered.some(c => Math.hypot((p.x - c.x) * this.aspect, p.y - c.y) < 0.6 * c.torso)) return null;
     }
     if (!body || !this.keep) return body;
-    if (t - this.keep.t > 1500) { this.keep = null; this.changed = true; return body; }
+    const gone = t - this.keep.t;
+    if (gone > (this.owner ? AWAY_MS : 1500)) { this.keep = null; this.owner = false; this.changed = true; return body; }
     const p = this.place(body), k = this.keep;
-    const near = Math.hypot((p.x - k.x) * this.aspect, p.y - k.y) < 0.9 * k.torso;
+    // Someone at their shoulder is only about one torso away, so be strict
+    // from one frame to the next and looser after a gap.
+    const near = Math.hypot((p.x - k.x) * this.aspect, p.y - k.y) < Math.min(0.75, 0.35 + gone / 1000) * k.torso;
     if (near && p.torso > 0.5 * k.torso && p.torso < 2 * k.torso) return body;
     this.cover(p, t); this.wrong = true;
     return null;
@@ -59,10 +64,11 @@ export class Finder {
 
   cover(p, t) { this.covered = this.covered.filter(c => t - c.t < 5000); this.covered.push({ ...p, t }); }
 
-  // body: points in the whole picture, or null. busy: a hand is up or rising.
+  // body: points in the whole picture, or null. raised: a hand is up,
+  // busy: up or rising, unsure: maybe up.
   // Returns { move, other }: move = the tracker must search again,
   // other = we stopped looking at this person.
-  next(body, t, busy, unsure = false) {
+  next(body, t, raised, busy, unsure = false) {
     const search = other => { this.fresh = true; return { move: true, other }; };
     const stay = { move: false, other: false };
     if (this.wrong) return search(false);
@@ -90,17 +96,15 @@ export class Finder {
       if (this.covered.length) this.alone = false;
     }
     this.looks++;
-    if (busy) { this.busyAt = t; this.keep = { ...p, t }; this.covered = []; }
-    else {
-      const quiet = t - this.busyAt;
-      if (quiet > WAIT_MS) this.keep = null;
-      if (quiet > WAIT_MS && this.looks > 5 && t - this.since > (this.alone ? ALONE_MS : LOOK_MS) * (unsure ? 2 : 1)) {
-        // No hand up here: see whether somebody else has one up.
-        this.cover(p, t);
-        this.locked = false; this.turn = 0; this.torso = null; this.hold = 0;
-        this.go(FULL);
-        return search(true);
-      }
+    if (raised) { this.busyAt = t; this.owner = true; this.covered = []; }
+    if (this.owner && t - this.busyAt > OWN_MS) { this.owner = false; this.keep = null; }
+    if (this.owner) this.keep = { ...p, t };
+    else if (!busy && this.looks > 5 && t - this.since > (this.alone ? ALONE_MS : LOOK_MS) * (unsure ? 2 : 1)) {
+      // No hand up here: see whether somebody else has one up.
+      this.cover(p, t); this.keep = null;
+      this.locked = false; this.turn = 0; this.torso = null; this.hold = 0;
+      this.go(FULL);
+      return search(true);
     }
 
     // Settle on an average size, and give every new view time to prove itself.

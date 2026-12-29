@@ -6,6 +6,8 @@ export const TUNING = {
   raiseAt: 0.70,      // hand height that takes control: 0 = shoulders, 1 = hips
   dropAt: 0.84,       // below this the hand is lowered and ignored
   raiseMs: 120,       // stay raised this long before acting
+  newRaiseAt: 0.62,   // somebody new must raise a hand a little higher
+  newRaiseMs: 450,    // and hold it up this long, so talking with the hands does nothing
   seeAt: 1.06,       // proof needed that a hand is really visible (see proof below)
   loseAt: 1.0,        // less proof than this and the hand counts as hidden
   lostMs: 300,        // ride over gaps this short
@@ -50,7 +52,8 @@ class Hand {
     this.upSince = null; this.upFrames = 0; this.seen = -1e9; this.points = null;
   }
   // m: { x, y, level, sure, points } in body units, or null when there is no body.
-  update(m, dt, t, other) {
+  update(m, dt, t, other, owned) {
+    const raiseAt = owned ? TUNING.raiseAt : TUNING.newRaiseAt, raiseMs = owned ? TUNING.raiseMs : TUNING.newRaiseMs;
     // A hidden hand's guess can leap onto the visible hand. A real hand cannot
     // leap, so a hand that does must prove itself again, away from the other one.
     if (m && this.fresh && this.raised && dist(m, this) > 0.7 + 3 * dt) { this.raised = false; this.clear(); }
@@ -65,10 +68,10 @@ class Hand {
     this.x = this.fx.next(m.x, dt); this.y = this.fy.next(m.y, dt); this.points = m.points;
     if (this.raised) {
       if (m.level > TUNING.dropAt) { this.raised = false; this.upSince = null; }
-    } else if (m.level > TUNING.raiseAt) this.upSince = null;
+    } else if (m.level > raiseAt) this.upSince = null;
     else {
       if (this.upSince === null) { this.upSince = t; this.upFrames = 0; }
-      if (++this.upFrames >= 2 && t - this.upSince >= TUNING.raiseMs) this.raised = true;
+      if (++this.upFrames >= 2 && t - this.upSince >= raiseMs) this.raised = true;
     }
   }
 }
@@ -83,7 +86,8 @@ function proof(body, i, skin) {
 }
 
 export class GestureReader {
-  constructor() { this.reset(); }
+  // owned: the person being watched already has control (set by the page).
+  constructor() { this.owned = false; this.reset(); }
   reset() {
     this.hands = [new Hand(), new Hand()];
     this.unit = null; this.t = null; this.gapFilter = null; this.gap = null;
@@ -112,7 +116,8 @@ export class GestureReader {
   // Which hand should the detector look at next? The one in use, or one that
   // seems to be up but that the body tracker is not sure about.
   wants() {
-    const list = this.hands.map((h, i) => i).filter(i => this.maybe?.[i]);
+    // Keep looking while a hand is being held up, until it has taken control.
+    const list = this.hands.map((h, i) => i).filter(i => this.maybe?.[i] || (!this.hands[i].raised && this.hands[i].upSince !== null));
     const up = this.hands.map((h, i) => i).filter(i => this.hands[i].raised);
     if (up.length === 1 && !list.includes(up[0])) list.push(up[0]);
     if (!list.length) return null;
@@ -120,6 +125,7 @@ export class GestureReader {
     return list[this.lookTurn % list.length];
   }
 
+  get raised() { return this.hands.some(h => h.raised); }
   get busy() { return this.hands.some(h => h.raised || (h.fresh && h.upSince !== null)); }
   // A hand that may be up but is not proven yet: worth waiting for.
   get unsure() { return !!this.maybe?.some(Boolean); }
@@ -136,7 +142,7 @@ export class GestureReader {
     const m = body ? this.measure(body, aspect, dt, skin, t) : [null, null];
     // Up at the chest, but not proven: worth a closer look.
     this.maybe = m.map((q, i) => !!q && q.level < TUNING.raiseAt + 0.05 && q.sure < TUNING.seeAt && (body[15 + i].visibility ?? 1) > 0.3);
-    this.hands.forEach((h, i) => h.update(m[i], dt, t, this.hands[1 - i]));
+    this.hands.forEach((h, i) => h.update(m[i], dt, t, this.hands[1 - i], this.owned || this.hands[1 - i].raised));
     const out = { open: null, turn: 0, tilt: 0, zoom: null, pointer: null, ...this.decide(t, dt) };
     if (out.mode !== 'idle') this.busyAt = t;
     else {
