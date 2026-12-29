@@ -13,7 +13,7 @@ const say = text => { if ($('state').textContent !== text) $('state').textConten
 
 /* ---------- Scene ---------- */
 const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true, alpha: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
 const scene = new THREE.Scene();
@@ -45,6 +45,27 @@ scene.add(pivot);
 // opening half of "exploded_view" is scrubbed by the open amount.
 let mixer = null, parts = [];
 const OPEN_FROM = 0.35, OPEN_TO = 2.1;
+
+// The file stores every part as an animated skin, though each hangs on a single
+// bone. Solid parts look the same and are far lighter to draw.
+function makeSolid(root) {
+  const skins = [];
+  root.updateMatrixWorld(true);
+  root.traverse(o => { if (o.isSkinnedMesh) skins.push(o); });
+  for (const s of skins) {
+    const bones = s.geometry.attributes.skinIndex, weights = s.geometry.attributes.skinWeight, b = bones.getX(0);
+    let single = true;
+    for (let i = 0; i < bones.count && single; i++) single = bones.getX(i) === b && weights.getX(i) > 0.99;
+    if (!single) continue;
+    const part = new THREE.Mesh(s.geometry, s.material);
+    part.name = s.name; part.userData = s.userData; part.frustumCulled = false;
+    part.geometry.deleteAttribute('skinIndex'); part.geometry.deleteAttribute('skinWeight');
+    part.matrixAutoUpdate = false;
+    part.matrix.multiplyMatrices(s.skeleton.boneInverses[b], s.bindMatrix);
+    s.skeleton.bones[b].add(part);
+    s.parent.remove(s);
+  }
+}
 
 async function loadDrone() {
   const res = await fetch('drone.glb');
@@ -78,6 +99,7 @@ async function loadDrone() {
   gltf.scene.scale.setScalar(10);
   gltf.scene.position.y = -1.6;
   pivot.add(gltf.scene);
+  makeSolid(gltf.scene);
   findParts(gltf.scene, material);
 
   const moves = track => {
@@ -99,10 +121,20 @@ async function loadDrone() {
 }
 
 /* ---------- Motion ---------- */
-const HOME = { yaw: 0.6, open: 0, tilt: 0.3, zoom: 0 };
+const HOME = { yaw: 0.6, open: 0, tilt: 0.3 };
 const goal = { ...HOME };
-const now = { ...goal }, speed = { yaw: 0, open: 0, tilt: 0, zoom: 0 };
+const now = { ...goal }, speed = { yaw: 0, open: 0, tilt: 0 };
 let aim = null;              // where one hand points, when locked open
+let dot = null, dotSpeed = { x: 0, y: 0 }; // the pointer on screen, gliding after it
+function glide(dt) {
+  if (!aim) { dot = null; return; }
+  if (!dot) { dot = { ...aim }; dotSpeed = { x: 0, y: 0 }; return; }
+  for (const k of ['x', 'y']) {
+    // Small shakes pull weakly, real movements pull fully: steady, not sluggish.
+    const d = dot[k] - aim[k], w = 3 + 5 * Math.min(1, Math.abs(d) / 0.12), e = Math.exp(-w * dt), c = (dotSpeed[k] + w * d) * dt;
+    dot[k] = aim[k] + (d + c) * e; dotSpeed[k] = (dotSpeed[k] - w * c) * e;
+  }
+}
 
 // The show: after a while without hands the drone performs by itself.
 const RESET_AFTER = 5;       // seconds without a raised hand: back to the start position
@@ -112,7 +144,7 @@ function used() {
   quiet = 0;
   if (!showing) return;
   showing = false; hideShow(); showPartId = null;
-  goal.open = 0; goal.zoom = 0;
+  goal.open = 0;
 }
 function perform(dt) {
   if (!mixer) return;
@@ -130,7 +162,7 @@ function perform(dt) {
   }
   const s = showFrame(showTime += dt);
   if (!s.part) showYaw += 0.12 * dt;
-  goal.open = s.open; goal.zoom = s.zoom; goal.yaw = showYaw + s.turn;
+  goal.open = s.open; goal.yaw = showYaw + s.turn;
   goal.tilt += (0.3 - goal.tilt) * Math.min(1, dt);
   showPartId = s.part;
 }
@@ -148,22 +180,26 @@ function size() {
 }
 addEventListener('resize', size); size();
 
-let last = performance.now(), slow = 0;
+let last = performance.now(), slow = 0, pictures = 0;
+let light = false; // set when hand tracking finds this computer slow
 function frame(t) {
   requestAnimationFrame(frame);
+  if (light && t - last < 30) return; // slow computer: 30 pictures a second, evenly
+  pictures++;
   // If frames stay slow, draw fewer pixels instead of stuttering.
-  slow = Math.max(0, slow + (t - last > 28 ? 1 : -1));
+  slow = Math.max(0, slow + (t - last > (light ? 45 : 28) ? 1 : -1));
   if (slow > 45 && renderer.getPixelRatio() > 0.8 && !document.hidden) {
     renderer.setPixelRatio(Math.max(0.75, renderer.getPixelRatio() * 0.75)); size(); slow = 0;
   }
   step(Math.min(0.05, (t - last) / 1000)); last = t;
 }
 function step(dt) {
-  const calm = quiet >= RESET_AFTER && !showing ? 3 : 8; // glide back gently
-  ease('yaw', calm, dt); ease('open', 5, dt); ease('tilt', calm, dt); ease('zoom', 5, dt);
+  const calm = quiet >= RESET_AFTER && !showing ? 3 : 6; // glide back gently
+  ease('yaw', calm, dt); ease('open', 5, dt); ease('tilt', calm, dt);
   perform(dt);
   // Pointing at the left or right edge turns the drone, to reach the far side.
-  if (aim && Math.abs(aim.x) > 0.9) goal.yaw += Math.sign(aim.x) * 0.7 * dt;
+  glide(dt);
+  if (dot && Math.abs(dot.x) > 0.85) goal.yaw += Math.sign(dot.x) * 3 * (Math.abs(dot.x) - 0.85) * dt;
   const o = Math.min(1, Math.max(0, now.open));
   if (mixer) {
     mixer.update(dt);
@@ -172,13 +208,13 @@ function step(dt) {
   pivot.rotation.y = now.yaw;
   shadow.material.opacity = (1 - 0.35 * o) * Math.min(1, Math.max(0, now.tilt * 8 + 0.4)); // no ground from below
   const narrow = Math.max(1, (1.34 - 0.26 * o) / camera.aspect); // fill the width of a tall screen
-  const far = (4.3 + 2.0 * o + 1.7 * Math.sin(now.tilt) ** 2) * narrow * (1 - 0.42 * Math.min(1, Math.max(-0.6, now.zoom))), y = -0.22 + 0.36 * o;
+  const far = (4.3 + 2.0 * o + 1.7 * Math.sin(now.tilt) ** 2) * narrow, y = -0.22 + 0.36 * o;
   camera.position.set(0, y + far * Math.sin(now.tilt), far * Math.cos(now.tilt));
   camera.lookAt(0, y, 0);
   camera.updateMatrixWorld(); pivot.updateMatrixWorld(true);
-  const at = showPartId ? { id: showPartId } : aim;
+  const at = showPartId ? { id: showPartId } : dot;
   showPart(mixer && o > 0.55 ? at : null, camera, () => click(false, 0.8));
-  soundFrame(o, (Math.abs(speed.yaw) + Math.abs(speed.tilt) + Math.abs(speed.zoom)) / 3);
+  soundFrame(o, (Math.abs(speed.yaw) + Math.abs(speed.tilt)) / 2);
   renderer.render(scene, camera);
 }
 
@@ -274,13 +310,13 @@ function onBody(res) {
   const v = $('video'), t = performance.now();
   const body = finder.accept(res.poseLandmarks ? finder.toPicture(res.poseLandmarks) : null, t);
   if (finder.changed) reader.swap();
+  let skin = null;
   const g = reader.read(body, v.videoWidth / v.videoHeight, t,
-    body ? skinAtHands(zoomed, res.poseLandmarks) : undefined);
+    body ? () => (skin ??= skinAtHands(zoomed, res.poseLandmarks)) : undefined);
   lastBody = body;
   if (g.mode !== 'idle') used();
   if (!showing) {
     if (g.open !== null) goal.open = g.open;
-    if (g.zoom !== null) goal.zoom = g.zoom;
     if (g.pointer) aim = g.pointer;
     else if (g.mode !== 'wait' && g.mode !== 'point') aim = null;
   }
@@ -297,7 +333,7 @@ function onBody(res) {
 }
 
 // A second detector, in its own frame, that looks closely at one raised hand.
-// It measures the hand for zoom and confirms hands the body tracker doubts.
+// It confirms hands that the body tracker doubts.
 let look = null;
 async function loadHand() {
   if (look) return;
@@ -307,8 +343,12 @@ async function loadHand() {
   await frame.contentWindow.ready;
   look = frame.contentWindow.look;
 }
+let lookAt = 0;
 async function lookAtHand(v) {
-  const i = look && lastBody ? reader.wants() : null;
+  // Not on every picture: it would slow everything else down.
+  const began = performance.now();
+  if (!look || !lastBody || began < lookAt) return;
+  const i = reader.wants();
   if (i === null) return;
   const W = v.videoWidth, H = v.videoHeight, b = lastBody, at = k => [b[k].x * W, b[k].y * H];
   const mean = ids => [0, 1].map(k => ids.reduce((s, n) => s + at(n)[k], 0) / ids.length);
@@ -316,13 +356,35 @@ async function lookAtHand(v) {
   const unit = Math.max(gap(at(11), at(12)), 0.72 * gap(mean([11, 12]), mean([23, 24])));
   const c = mean([15, 17, 19, 21].map(k => k + i)), size = Math.min(unit * 1.8, H);
   const p = await look(v, c[0] - size / 2, c[1] - size / 2, size);
+  lookAt = performance.now() + Math.min(200, Math.max(50, 2 * (performance.now() - began)));
   if (!p) return;
-  const d = (m, n) => Math.hypot(p[m].x - p[n].x, p[m].y - p[n].y) * size / H;
   // It must be the hand we meant, not another one near by.
   const palm = [0, 5, 9, 13, 17], px = palm.reduce((s, n) => s + p[n].x, 0) / 5 - 0.5, py = palm.reduce((s, n) => s + p[n].y, 0) / 5 - 0.5;
   if (Math.hypot(px, py) * size > 0.55 * unit) return;
-  reader.sight(i, Math.max(d(0, 5), d(0, 9), d(0, 17), 1.25 * d(5, 17)), performance.now());
+  reader.sight(i, performance.now());
 }
+
+function slowDown() {
+  light = true; times = [];
+  tracker.setOptions({ modelComplexity: 0 });
+  renderer.setPixelRatio(Math.min(renderer.getPixelRatio(), 0.75)); size();
+}
+// Watch how long tracking takes. On a slow computer use the lighter body model.
+let times = [], checks = 0;
+function pace(ms) {
+  checks++; times.push(ms); if (times.length > 25) times.shift();
+  if (light || times.length < 25) return;
+  const middle = [...times].sort((a, b) => a - b)[12];
+  if (middle > 38) { slowDown(); }
+}
+// Speed, shown under the camera feed while testing.
+let mark = performance.now();
+setInterval(() => {
+  const s = (performance.now() - mark) / 1000; mark = performance.now();
+  const ms = times.length ? Math.round([...times].sort((a, b) => a - b)[times.length >> 1]) : 0;
+  $('speed').textContent = running ? `${Math.round(pictures / s)} fps, hands ${Math.round(checks / s)}/s (${ms} ms)${light ? ', light' : ''}` : '';
+  pictures = checks = 0;
+}, 2000);
 
 async function watch() {
   let seen = -1;
@@ -334,6 +396,7 @@ async function watch() {
       try {
         finder.draw(v, v.videoWidth, v.videoHeight, zoomed);
         await tracker.send({ image: zoomed });
+        pace(performance.now() - began);
         // To search again, show the tracker an empty picture: it then lets go of
         // the person it was following. (Its own reset would stall the page.)
         if (viewMoved) {
@@ -346,8 +409,8 @@ async function watch() {
         } else await lookAtHand(v);
       }
       catch (err) { console.error(err); failed('Hand tracking stopped. Click to try again.'); return; }
-      // Rest as long as the tracker worked, so the 3D view always gets its share.
-      const rest = Math.min(120, performance.now() - began);
+      // Rest a little after each picture, so the 3D view always gets its share.
+      const rest = Math.min(60, 0.4 * (performance.now() - began));
       if (rest > 12) await new Promise(ok => setTimeout(ok, rest));
     }
     await new Promise(requestAnimationFrame);
@@ -359,7 +422,7 @@ function stop() {
   stream?.getTracks().forEach(t => t.stop());
   stream = null; $('video').srcObject = null;
   $('view').classList.remove('live');
-  $('cam').hidden = true;
+  $('cam').hidden = true; $('speed').textContent = '';
 }
 
 function failed(text) {
@@ -393,8 +456,8 @@ async function begin() {
     say('Loading hand tracking, about 32 MB the first time');
     $('video').srcObject = stream; $('cam').hidden = false; await $('video').play(); 
     await loadTracker();
-    // Everything but zoom works without it.
-    await loadHand().catch(err => console.warn('Hand zoom is off', err));
+    // Everything works without it, only less surely for hands that are hard to see.
+    await loadHand().catch(err => console.warn('Close-up hand check is off', err));
   } catch (err) {
     console.error(err); failed('Hand tracking could not load. Check the connection and try again.'); return;
   }
@@ -404,7 +467,7 @@ async function begin() {
   watch();
 }
 
-window.drone = { goal, now, step };
+window.drone = { goal, now, step, point: at => { aim = at; } };
 loadDrone().then(() => { start(); })
   .catch(err => { console.error(err); say('The drone could not load. Reload the page to try again.'); });
 if (!location.search.includes('still')) requestAnimationFrame(frame);

@@ -6,8 +6,10 @@
 
 const FULL = { x: 0, y: 0, w: 1, h: 1 };
 const SHAPE = 4 / 3;        // width / height of the picture given to the tracker
-const LOOK_MS = 700;        // look at each person this long when there are several
-const ALONE_MS = 4000;      // look around this seldom when there is only one
+const LOOK_MS = 900;        // look at each person this long when there are several
+const NEAR = 0.22;          // a torso this tall in the picture is somebody near
+const NEAR_MS = 2500;       // give them longer: they are the likely visitor
+const ALONE_MS = 7000;      // look around this seldom when there is only one
 const OWN_MS = 5000;        // the drone stays theirs this long after they lower their hands
 const AWAY_MS = 2500;       // or until they have been out of the picture this long
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -24,6 +26,7 @@ export class Finder {
     this.fresh = true;      // the tracker is about to search, not follow
     this.keep = null;       // where the person in control was last seen
     this.alone = false; this.busyAt = -1e9; this.since = 0;
+    this.nearAt = -1e9;     // when somebody near was last seen
     this.owner = false;     // someone has control; everybody else is ignored this.looks = 0;
     this.changed = false;   // set when control is free for a new person
   }
@@ -45,10 +48,11 @@ export class Finder {
   // that person is covered and the search goes on. Returns the body or null.
   accept(body, t) {
     this.fresh = false; this.wrong = false; this.changed = false;
+    if (body && !this.makesSense(body)) body = null;
     // Part of somebody already looked at is not a new person.
     if (body && !this.locked && this.covered.length) {
       const p = this.place(body);
-      if (this.covered.some(c => Math.hypot((p.x - c.x) * this.aspect, p.y - c.y) < 0.6 * c.torso)) return null;
+      if (this.covered.some(c => { const a = this.area(c); return p.x > a.left && p.x < a.right && p.y > a.top; })) return null;
     }
     if (!body || !this.keep) return body;
     const gone = t - this.keep.t;
@@ -60,6 +64,20 @@ export class Finder {
     if (near && p.torso > 0.5 * k.torso && p.torso < 2 * k.torso) return body;
     this.cover(p, t); this.wrong = true;
     return null;
+  }
+
+  // Zoomed in on an arm or a leg, the tracker may see a whole person in it.
+  // A real one has a face over the shoulders and hips under them, all clear.
+  makesSense(b) {
+    const p = this.place(b), v = k => b[k].visibility ?? 1;
+    const hips = (b[23].y + b[24].y) / 2;
+    return b[0].y < p.y && hips > p.y + 0.4 * p.torso && (v(0) + v(11) + v(12)) / 3 > 0.6;
+  }
+
+  // All of a person, from the hair down, with the arms at their sides.
+  area(c) {
+    const side = 0.4 * c.torso / this.aspect;
+    return { left: c.left - side, right: c.right + side, top: c.y - 0.85 * c.torso };
   }
 
   cover(p, t) { this.covered = this.covered.filter(c => t - c.t < 5000); this.covered.push({ ...p, t }); }
@@ -77,9 +95,11 @@ export class Finder {
       if (++this.misses < (this.locked ? 6 : 1)) return stay;
       this.misses = 0;
       const lost = this.locked;
-      // Behind somebody very near, zoomed views would only show parts of them.
-      const near = this.covered.some(c => c.torso > 0.4);
-      this.turn = lost || near ? 0 : (this.turn + 1) % this.search.length;
+      // Next view. Skip zoomed views of somebody near: they show only parts of them.
+      const n = t - this.nearAt < 6000 ? this.nearSpot : null;
+      const blocked = v => n && v.h < 1 && v.x < n.right && v.x + v.w > n.left;
+      if (lost) this.turn = 0;
+      else do this.turn = (this.turn + 1) % this.search.length; while (this.turn && blocked(this.search[this.turn]));
       this.locked = false; this.torso = null; this.hold = 0;
       if (!lost && this.turn === 0) {
         // Looked everywhere: nobody else is here. Uncover everyone.
@@ -96,10 +116,12 @@ export class Finder {
       if (this.covered.length) this.alone = false;
     }
     this.looks++;
+    const close = p.torso > NEAR;
+    if (close) { this.nearAt = t; this.nearSpot = { left: p.left - 0.03, right: p.right + 0.03 }; }
     if (raised) { this.busyAt = t; this.owner = true; this.covered = []; }
     if (this.owner && t - this.busyAt > OWN_MS) { this.owner = false; this.keep = null; }
     if (this.owner) this.keep = { ...p, t };
-    else if (!busy && this.looks > 5 && t - this.since > (this.alone ? ALONE_MS : LOOK_MS) * (unsure ? 2 : 1)) {
+    else if (!busy && this.looks > 5 && t - this.since > (this.alone ? ALONE_MS : close ? NEAR_MS : LOOK_MS) * (unsure ? 2 : 1)) {
       // No hand up here: see whether somebody else has one up.
       this.cover(p, t); this.keep = null;
       this.locked = false; this.turn = 0; this.torso = null; this.hold = 0;
@@ -141,9 +163,8 @@ export class Finder {
     // Covers are only needed for the search; after that the tracker follows.
     x.fillStyle = '#80868a';
     for (const c of this.covered) {
-      const side = 0.22 * c.torso / this.aspect, top = c.y - 0.85 * c.torso;
-      x.fillRect((c.left - side - v.x) / v.w * w, (top - v.y) / v.h * h,
-        (c.right - c.left + 2 * side) / v.w * w, 2.1 * c.torso / v.h * h);
+      const a = this.area(c);
+      x.fillRect((a.left - v.x) / v.w * w, (a.top - v.y) / v.h * h, (a.right - a.left) / v.w * w, h * 2 / v.h);
     }
   }
 }

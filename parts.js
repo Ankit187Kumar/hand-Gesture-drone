@@ -7,7 +7,7 @@ const NAMES = [[/^upper_body/, 'Top cover'], [/^top_board/, 'Main board'], [/^re
   [/^bottom_venting/, 'Cooling vent'], [/^camera_base/, 'Camera mount'], [/^camera$/, 'Camera'], [/^leg_/, 'Arm and landing leg'],
   [/^prop_\d/, 'Propeller'], [/^motor_\d/, 'Motor'], [/^prop_motor_base/, 'Motor mount'], [/^prop_bolt_cap/, 'Propeller cap']];
 
-const list = [], v = new THREE.Vector3(), m = new THREE.Matrix4();
+const list = [], v = new THREE.Vector3();
 let glow = null, plain = null, chosen = null;
 const tag = document.getElementById('tag'), dot = document.getElementById('dot');
 
@@ -15,20 +15,17 @@ export function findParts(root, material) {
   plain = material; glow = material.clone();
   glow.emissive = new THREE.Color(0x0a8fd6); glow.emissiveIntensity = 0.55;
   root.traverse(o => {
-    if (!o.isSkinnedMesh) return;
+    if (!o.isMesh) return;
     const id = (o.userData.name || o.name).replace(/\.\d+$/, ''), hit = NAMES.find(([re]) => re.test(id));
     if (!hit) return;
     o.geometry.computeBoundingBox();
-    // Every part hangs on one bone, so its centre moves with that bone.
-    list.push({ mesh: o, id, name: hit[1], bone: o.geometry.attributes.skinIndex.getX(0),
+    list.push({ mesh: o, id, name: hit[1],
       centre: o.geometry.boundingBox.getCenter(new THREE.Vector3()), sx: 0, sy: 0 });
   });
 }
 
 function project(p, camera) {
-  const s = p.mesh.skeleton;
-  m.multiplyMatrices(s.bones[p.bone].matrixWorld, s.boneInverses[p.bone]).multiply(p.mesh.bindMatrix);
-  v.copy(p.centre).applyMatrix4(m).project(camera);
+  v.copy(p.centre).applyMatrix4(p.mesh.matrixWorld).project(camera);
   p.sx = v.x; p.sy = -v.y;
 }
 
@@ -51,12 +48,15 @@ export function showPart(at, camera, onChange) {
     let best = null;
     for (const p of list) if (!best || far(p) < far(best)) best = p;
     // Stay on the current part unless another is clearly nearer.
-    if (chosen && best !== chosen && far(chosen) < far(best) + 0.05) best = chosen;
+    if (chosen && best !== chosen && far(chosen) < far(best) + 0.1) best = chosen;
     choose(best && far(best) < 0.32 ? best : null, onChange);
     dot.style.left = (at.x + 1) * 50 + '%'; dot.style.top = (at.y + 1) * 50 + '%';
   }
   if (chosen) {
     tag.style.left = Math.min(88, Math.max(12, (chosen.sx + 1) * 50)) + '%';
-    tag.style.top = Math.max(17, (chosen.sy + 1) * 50) + '%';
+    // Near the top of the screen the name goes below the part, not over it.
+    const under = tag.classList.contains('under') ? chosen.sy < -0.5 : chosen.sy < -0.6;
+    tag.classList.toggle('under', under);
+    tag.style.top = (chosen.sy + 1) * 50 + '%';
   }
 }
