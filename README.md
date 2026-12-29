@@ -7,13 +7,22 @@ A full-screen 3D drone controlled by hand movements through the webcam. Works fr
 | Two hands apart | Opens into its parts |
 | Two hands together | Closes |
 | One hand left, right, up, down | Closes and turns or tilts |
-| Hands down | Keeps flying |
+| Two hands apart, held still for a second | Locks open; then point with one hand to see part names |
+| One hand pushed towards the camera | Zooms in |
+| Hands down | Closes and keeps flying; after 6 seconds it performs by itself |
+
+It follows whoever raises a hand and ignores people standing with their hands down.
+
+Keys: C shows the camera preview, M turns sound on or off, Esc stops the camera. Sound starts after the first click.
 
 ## Files
 
 - `index.html`, `app.js`: page, 3D scene and camera
 - `gestures.js`: gesture rules; sensitivity settings are in `TUNING` at the top
-- `finder.js`: finds a person and zooms in on them
+- `finder.js`: finds the person with a raised hand and zooms in on them
+- `parts.js`: part names and highlighting; edit `NAMES` to change the wording
+- `show.js`: the automatic show and the moving hand pictures
+- `sound.js`: propeller hum and clicks
 - `skin.js`: checks that a hand is really visible
 - `pose/`: MediaPipe Pose body tracking (Apache-2.0)
 - `drone.glb` and the `.jpg` files: drone model and its textures

@@ -18,6 +18,11 @@ export const TUNING = {
   turnPerUnit: 2.1,   // radians per body unit of sideways travel
   tiltPerUnit: 1.5,   // radians per body unit of up or down travel
   settleMs: 300,      // one hand must be alone this long before it closes and turns
+  lockMs: 1100,       // hold both hands apart and still this long to lock it open
+  lockFrom: 0.5,      // only when at least this far open
+  lockShake: 0.12,    // how much the hands may drift while holding still
+  pushFrom: 0.09,     // metres the hand must come forward before zoom starts
+  pushFull: 0.22,     // further metres for full zoom
   restMs: 2000,       // no raised hands for this long: close and just fly
 };
 
@@ -41,6 +46,7 @@ class Hand {
   clear() {
     this.fx = new OneEuro(TUNING.minCutoff, TUNING.beta);
     this.fy = new OneEuro(TUNING.minCutoff, TUNING.beta);
+    this.fz = new OneEuro(0.9, 1.5);
     this.upSince = null; this.upFrames = 0; this.seen = -1e9; this.points = null;
   }
   // m: { x, y, level, sure, points } in body units, or null when there is no body.
@@ -57,6 +63,7 @@ class Hand {
     }
     this.fresh = true; this.seen = t;
     this.x = this.fx.next(m.x, dt); this.y = this.fy.next(m.y, dt); this.points = m.points;
+    this.reach = this.fz.next(m.reach, dt);
     if (this.raised) {
       if (m.level > TUNING.dropAt) { this.raised = false; this.upSince = null; }
     } else if (m.level > TUNING.raiseAt) this.upSince = null;
@@ -82,26 +89,41 @@ export class GestureReader {
     this.hands = [new Hand(), new Hand()];
     this.unit = null; this.t = null; this.gapFilter = null; this.gap = null;
     this.touching = false; this.twoAt = -1e9; this.alone = 0; this.turner = null; this.busyAt = -1e9; this.recent = [];
+    this.locked = false; this.steady = null; this.base = null;
   }
 
+  // Somebody else is being looked at: start afresh with them.
+  swap() {
+    const { busyAt } = this;
+    this.reset(); this.busyAt = busyAt;
+  }
+
+  get busy() { return this.hands.some(h => h.raised || (h.fresh && h.upSince !== null)); }
+
   // body: 33 pose points, or null. Returns { mode, open, turn, tilt, active }.
-  // One hand always closes the drone. open is null when it should stay as it is;
+  // zoom 0 to 1, or null to stay; pointer is where one hand points, -1 to 1.
+  // world: the same points in metres. One hand closes the drone unless it was locked
+  // open by holding both hands apart. open is null when it should stay as it is;
   // skin: share of skin seen at each hand. turn and tilt are radians to add; seen
   // says which arms are really visible; active says which arms [left, right] control it.
-  read(body, aspect, t, skin = [1, 1]) {
+  read(body, aspect, t, skin = [1, 1], world = null) {
     const dt = this.t === null ? 1 / 30 : Math.min(0.3, Math.max(0.005, (t - this.t) / 1000));
     this.t = t;
-    const m = body ? this.measure(body, aspect, dt, skin) : [null, null];
+    const m = body ? this.measure(body, aspect, dt, skin, world) : [null, null];
     this.hands.forEach((h, i) => h.update(m[i], dt, t, this.hands[1 - i]));
-    const out = { open: null, turn: 0, tilt: 0, ...this.decide(t, dt) };
+    const out = { open: null, turn: 0, tilt: 0, zoom: null, pointer: null, ...this.decide(t, dt) };
     if (out.mode !== 'idle') this.busyAt = t;
-    else if (t - this.busyAt > TUNING.restMs) out.open = 0;
+    else {
+      out.zoom = 0;
+      if (t - this.busyAt > TUNING.restMs) { out.open = 0; this.locked = false; }
+    }
+    out.locked = this.locked;
     out.active = this.hands.map(h => h.raised);
     out.seen = this.hands.map(h => h.fresh);
     return out;
   }
 
-  measure(body, aspect, dt, skin) {
+  measure(body, aspect, dt, skin, world) {
     const p = body.map(q => ({ x: (1 - q.x) * aspect, y: q.y }));
     const chest = mid(p[11], p[12]), hips = mid(p[23], p[24]);
     // Shoulders look narrow when someone stands sideways, so the torso helps out.
@@ -115,6 +137,7 @@ export class GestureReader {
         // Relative to the chest, so stepping sideways does not turn the drone.
         x: (c.x - chest.x) / u, y: (c.y - chest.y) / u, level: (c.y - chest.y) / torso,
         sure: proof(body, i, skin[i]),
+        reach: world ? world[11 + i].z - world[15 + i].z : 0, // metres in front of the shoulder
         points: points.map(q => ({ x: (q.x - chest.x) / u, y: (q.y - chest.y) / u })),
       };
     });
@@ -146,15 +169,31 @@ export class GestureReader {
     }
     if (this.gap === null) return { mode: 'wait' };
     this.touching = this.gap < TUNING.touchGap * (this.touching ? 1.2 : 1);
-    if (this.touching) return { mode: 'close', open: 0 };
-    return { mode: 'open', open: clamp01((this.gap - TUNING.touchGap) / (TUNING.openGap - TUNING.touchGap)) };
+    if (this.touching) { this.locked = false; this.steady = null; return { mode: 'close', open: 0, zoom: 0 }; }
+    const open = clamp01((this.gap - TUNING.touchGap) / (TUNING.openGap - TUNING.touchGap));
+    if (this.locked) {
+      if (open > TUNING.lockFrom - 0.12) return { mode: 'locked', open: 1, zoom: 0 };
+      this.locked = false; this.steady = null;
+    }
+    if (open < TUNING.lockFrom) this.steady = null;
+    else if (!this.steady || Math.abs(open - this.steady.open) > TUNING.lockShake) this.steady = { open, t };
+    else if (t - this.steady.t > TUNING.lockMs) { this.locked = true; return { mode: 'locked', open: 1, zoom: 0 }; }
+    return { mode: 'open', open, zoom: 0 };
   }
 
   one(h, t) {
+    this.steady = null;
     if (!h.fresh) return { mode: 'hold' };
     this.alone++;
+    if (this.locked) {
+      if (this.alone < 3) return { mode: 'wait' };
+      // Each hand rests on its own side, so centre the pointer on that.
+      const side = h === this.hands[0] ? -0.35 : 0.35;
+      const at = v => Math.min(1, Math.max(-1, v));
+      return { mode: 'point', open: 1, zoom: 0, pointer: { x: at((h.x - side) * 1.15), y: at((h.y - 0.15) * 1.5) } };
+    }
     if (t - this.twoAt < TUNING.settleMs || this.alone < 3 || this.turner !== h) {
-      this.turner = h; this.ax = h.x; this.ay = h.y;
+      this.turner = h; this.ax = h.x; this.ay = h.y; this.base = h.reach;
       return { mode: 'wait' };
     }
     // Hands move in arcs, so only the main direction counts: a sideways sweep
@@ -162,6 +201,11 @@ export class GestureReader {
     const vx = Math.abs(h.fx.dx), vy = Math.abs(h.fy.dx);
     if (vy < 0.7 * vx) this.ay = h.y;
     if (vx < 0.7 * vy) this.ax = h.x;
+    // Pushing the hand forward zooms. It also shifts the hand a little in the
+    // picture, so that shift must not turn the drone.
+    this.base = Math.min(this.base, h.reach);
+    const zoom = clamp01((h.reach - this.base - TUNING.pushFrom) / TUNING.pushFull);
+    if (Math.abs(h.fz.dx) / 0.36 > 0.8 * Math.max(vx, vy)) { this.ax = h.x; this.ay = h.y; }
     // Only travel beyond the calm zone moves the drone.
     const beyond = (d, band) => Math.sign(d) * Math.max(0, Math.abs(d) - band);
     const dx = beyond(h.x - this.ax, TUNING.turnBand), dy = beyond(h.y - this.ay, TUNING.tiltBand);
@@ -169,6 +213,6 @@ export class GestureReader {
     this.recent = this.recent.filter(r => t - r.t < 700);
     this.recent.push({ t, tilt: dy * TUNING.tiltPerUnit });
     const mode = !dx && !dy ? 'hold' : Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
-    return { mode, open: 0, turn: dx * TUNING.turnPerUnit, tilt: dy * TUNING.tiltPerUnit };
+    return { mode, open: 0, zoom, turn: dx * TUNING.turnPerUnit, tilt: dy * TUNING.tiltPerUnit };
   }
 }

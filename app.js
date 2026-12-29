@@ -4,6 +4,9 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GestureReader } from './gestures.js';
 import { skinAtHands } from './skin.js';
 import { Finder } from './finder.js';
+import { findParts, showPart } from './parts.js';
+import { showFrame, hideShow } from './show.js';
+import { wakeSound, toggleSound, soundFrame, click } from './sound.js';
 
 const $ = id => document.getElementById(id);
 const say = text => { if ($('state').textContent !== text) $('state').textContent = text; };
@@ -75,6 +78,7 @@ async function loadDrone() {
   gltf.scene.scale.setScalar(10);
   gltf.scene.position.y = -1.6;
   pivot.add(gltf.scene);
+  findParts(gltf.scene, material);
 
   const moves = track => {
     const n = track.getValueSize(), v = track.values;
@@ -95,8 +99,32 @@ async function loadDrone() {
 }
 
 /* ---------- Motion ---------- */
-const goal = { yaw: 0.6, open: 0, tilt: 0.3 };
-const now = { yaw: 0.6, open: 0, tilt: 0.3 }, speed = { yaw: 0, open: 0, tilt: 0 };
+const goal = { yaw: 0.6, open: 0, tilt: 0.3, zoom: 0 };
+const now = { ...goal }, speed = { yaw: 0, open: 0, tilt: 0, zoom: 0 };
+let aim = null;              // where one hand points, when locked open
+
+// The show: after a while without hands the drone performs by itself.
+const SHOW_AFTER = 6;        // seconds without anyone using it
+let quiet = SHOW_AFTER - 1.5, showTime = 0, showYaw = 0, showing = false, showPartId = null;
+function used() {
+  quiet = 0;
+  if (!showing) return;
+  showing = false; hideShow(); showPartId = null;
+  goal.open = 0; goal.zoom = 0;
+}
+function perform(dt) {
+  if (!mixer) return;
+  if (!showing) {
+    if ((quiet += dt) < SHOW_AFTER) return;
+    showing = true; showTime = 0; showYaw = goal.yaw; aim = null;
+  }
+  const s = showFrame(showTime += dt);
+  if (!s.part) showYaw += 0.12 * dt;
+  goal.open = s.open; goal.zoom = s.zoom; goal.yaw = showYaw + s.turn;
+  goal.tilt += (0.3 - goal.tilt) * Math.min(1, dt);
+  showPartId = s.part;
+}
+
 // Critically damped spring: smooth start, smooth stop, no overshoot.
 function ease(key, w, dt) {
   const d = now[key] - goal[key], k = Math.exp(-w * dt), c = (speed[key] + w * d) * dt;
@@ -121,7 +149,10 @@ function frame(t) {
   step(Math.min(0.05, (t - last) / 1000)); last = t;
 }
 function step(dt) {
-  ease('yaw', 8, dt); ease('open', 5, dt); ease('tilt', 8, dt);
+  ease('yaw', 8, dt); ease('open', 5, dt); ease('tilt', 8, dt); ease('zoom', 5, dt);
+  perform(dt);
+  // Pointing at the left or right edge turns the drone, to reach the far side.
+  if (aim && Math.abs(aim.x) > 0.9) goal.yaw += Math.sign(aim.x) * 0.7 * dt;
   const o = Math.min(1, Math.max(0, now.open));
   if (mixer) {
     mixer.update(dt);
@@ -130,9 +161,13 @@ function step(dt) {
   pivot.rotation.y = now.yaw;
   shadow.material.opacity = (1 - 0.35 * o) * Math.min(1, Math.max(0, now.tilt * 8 + 0.4)); // no ground from below
   const narrow = Math.max(1, 1.45 / camera.aspect);
-  const far = (4.3 + 2.0 * o + 1.7 * Math.sin(now.tilt) ** 2) * narrow, y = -0.22 + 0.36 * o;
+  const far = (4.3 + 2.0 * o + 1.7 * Math.sin(now.tilt) ** 2) * narrow * (1 - 0.42 * Math.min(1, Math.max(0, now.zoom))), y = -0.22 + 0.36 * o;
   camera.position.set(0, y + far * Math.sin(now.tilt), far * Math.cos(now.tilt));
   camera.lookAt(0, y, 0);
+  camera.updateMatrixWorld(); pivot.updateMatrixWorld(true);
+  const at = showPartId ? { id: showPartId } : aim;
+  showPart(mixer && o > 0.55 ? at : null, camera, () => click(false, 0.8));
+  soundFrame(o, (Math.abs(speed.yaw) + Math.abs(speed.tilt) + Math.abs(speed.zoom)) / 3);
   renderer.render(scene, camera);
 }
 
@@ -144,6 +179,7 @@ let travel = 0;
 $('view').addEventListener('pointerdown', e => { travel = 0; $('view').setPointerCapture(e.pointerId); });
 $('view').addEventListener('pointermove', e => {
   if (!e.buttons) return;
+  used();
   travel += Math.abs(e.movementX) + Math.abs(e.movementY);
   goal.yaw += e.movementX * 0.009;
   goal.tilt = limitTilt(goal.tilt + e.movementY * 0.006);
@@ -151,7 +187,10 @@ $('view').addEventListener('pointermove', e => {
 // Browsers allow full screen only after a click. The camera starts by itself;
 // if it was refused or stopped, the same click tries again.
 $('view').addEventListener('click', () => { if (travel < 6) { fullscreen(); start(); } });
+addEventListener('pointerup', wakeSound);
 addEventListener('keydown', e => {
+  wakeSound();
+  if (e.key.toLowerCase() === 'm' && !e.ctrlKey && !e.metaKey) toggleSound();
   if (e.key === 'Escape' && running) stop();
   if (e.key.toLowerCase() === 'c' && !e.ctrlKey && !e.metaKey) document.body.classList.toggle('clean');
 });
@@ -159,9 +198,10 @@ addEventListener('keydown', e => {
 /* ---------- Hand tracking ---------- */
 const reader = new GestureReader();
 const zoomed = document.createElement('canvas');
-let finder = null, viewMoved = false;
+const blank = document.createElement('canvas');
+let finder = null, viewMoved = false, ignore = false, wasLocked = false;
 const TEXT = { open: 'Opening', close: 'Closed', left: 'Turning left', right: 'Turning right', up: 'Tilting up', down: 'Tilting down',
-  hold: 'One hand seen. Move it left, right, up or down', wait: 'Hand seen, hold on', idle: 'Raise your hands to your chest' };
+  hold: 'One hand seen. Move it left, right, up or down', wait: 'Hand seen, hold on', locked: 'Held open. Lower one hand and point with the other', point: 'Point at a part', idle: 'Raise your hands to your chest' };
 let tracker = null, stream = null, running = false;
 
 const script = src => new Promise((ok, no) => {
@@ -204,16 +244,28 @@ function drawBody(body, active, seen) {
 }
 
 function onBody(res) {
-  if (!running) return;
-  const v = $('video'), body = res.poseLandmarks ? finder.toPicture(res.poseLandmarks) : null;
-  const g = reader.read(body, v.videoWidth / v.videoHeight, performance.now(),
-    body ? skinAtHands(zoomed, res.poseLandmarks) : undefined);
-  if (g.open !== null) goal.open = g.open;
+  if (!running || ignore) return;
+  const v = $('video'), t = performance.now();
+  const body = finder.accept(res.poseLandmarks ? finder.toPicture(res.poseLandmarks) : null, t);
+  if (finder.changed) reader.swap();
+  const g = reader.read(body, v.videoWidth / v.videoHeight, t,
+    body ? skinAtHands(zoomed, res.poseLandmarks) : undefined, body ? res.poseWorldLandmarks : null);
+  if (g.mode !== 'idle') used();
+  if (!showing) {
+    if (g.open !== null) goal.open = g.open;
+    if (g.zoom !== null) goal.zoom = g.zoom;
+    if (g.pointer) aim = g.pointer;
+    else if (g.mode !== 'wait' && g.mode !== 'point') aim = null;
+  }
+  if (g.locked && !wasLocked) click(true);
+  wasLocked = g.locked;
   goal.yaw += g.turn;
   goal.tilt = limitTilt(goal.tilt + g.tilt);
   say(!body ? 'Step into the camera view' : g.mode === 'open' ? `Open ${Math.round(g.open * 100)}%` : TEXT[g.mode]);
   drawBody(body, g.active, g.seen);
-  viewMoved = finder.next(body);
+  const next = finder.next(body, t, reader.busy);
+  viewMoved = next.move;
+  if (next.other) reader.swap();
 }
 
 async function watch() {
@@ -226,8 +278,16 @@ async function watch() {
       try {
         finder.draw(v, v.videoWidth, v.videoHeight, zoomed);
         await tracker.send({ image: zoomed });
-        // Points from the old view mean nothing in a new one: start afresh.
-        if (viewMoved) { viewMoved = false; tracker.reset(); }
+        // To search again, show the tracker an empty picture: it then lets go of
+        // the person it was following. (Its own reset would stall the page.)
+        if (viewMoved) {
+          viewMoved = false; ignore = true;
+          if (blank.width !== zoomed.width || blank.height !== zoomed.height) {
+            blank.width = zoomed.width; blank.height = zoomed.height;
+            const x = blank.getContext('2d'); x.fillStyle = '#80868a'; x.fillRect(0, 0, blank.width, blank.height);
+          }
+          try { await tracker.send({ image: blank }); } finally { ignore = false; }
+        }
       }
       catch (err) { console.error(err); failed('Hand tracking stopped. Click to try again.'); return; }
       // Rest as long as the tracker worked, so the 3D view always gets its share.
