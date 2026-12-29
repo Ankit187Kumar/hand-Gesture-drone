@@ -29,7 +29,7 @@ Keys: C shows the camera preview, M turns sound on or off, Esc stops the camera.
 
 The camera starts by itself when the page opens; the browser asks for permission the first time. Click the page once for full screen; the same click retries the camera if it was refused.
 
-The camera preview is on for testing. Press C to hide or show it. To hide it from the start, add `class="clean"` to `<body>` in `index.html`.
+The camera preview is on for testing. Click the bottom right corner (an invisible button) or press C to hide or show it; the choice is remembered on that computer. To hide it from the start, add `class="clean"` to `<body>` in `index.html`.
 
 ## Run and deploy
 

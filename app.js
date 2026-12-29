@@ -199,11 +199,18 @@ $('view').addEventListener('pointermove', e => {
 // if it was refused or stopped, the same click tries again.
 $('view').addEventListener('click', () => { if (travel < 6) { fullscreen(); start(); } });
 addEventListener('pointerup', wakeSound);
+// The camera feed: hidden or shown, and remembered on this computer.
+function toggleFeed() {
+  const hidden = document.body.classList.toggle('clean');
+  try { localStorage.setItem('feed', hidden ? 'hidden' : 'shown'); } catch { /* not remembered */ }
+}
+try { if (localStorage.getItem('feed') === 'hidden') document.body.classList.add('clean'); } catch { /* shown */ }
+$('corner').addEventListener('click', toggleFeed);
 addEventListener('keydown', e => {
   wakeSound();
   if (e.key.toLowerCase() === 'm' && !e.ctrlKey && !e.metaKey) toggleSound();
   if (e.key === 'Escape' && running) stop();
-  if (e.key.toLowerCase() === 'c' && !e.ctrlKey && !e.metaKey) document.body.classList.toggle('clean');
+  if (e.key.toLowerCase() === 'c' && !e.ctrlKey && !e.metaKey) toggleFeed();
 });
 
 /* ---------- Hand tracking ---------- */
