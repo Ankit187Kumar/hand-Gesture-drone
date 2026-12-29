@@ -172,7 +172,7 @@ function step(dt) {
   pivot.rotation.y = now.yaw;
   shadow.material.opacity = (1 - 0.35 * o) * Math.min(1, Math.max(0, now.tilt * 8 + 0.4)); // no ground from below
   const narrow = Math.max(1, (1.34 - 0.26 * o) / camera.aspect); // fill the width of a tall screen
-  const far = (4.3 + 2.0 * o + 1.7 * Math.sin(now.tilt) ** 2) * narrow * (1 - 0.42 * Math.min(1, Math.max(0, now.zoom))), y = -0.22 + 0.36 * o;
+  const far = (4.3 + 2.0 * o + 1.7 * Math.sin(now.tilt) ** 2) * narrow * (1 - 0.42 * Math.min(1, Math.max(-0.6, now.zoom))), y = -0.22 + 0.36 * o;
   camera.position.set(0, y + far * Math.sin(now.tilt), far * Math.cos(now.tilt));
   camera.lookAt(0, y, 0);
   camera.updateMatrixWorld(); pivot.updateMatrixWorld(true);
@@ -228,7 +228,7 @@ const blank = document.createElement('canvas');
 let finder = null, viewMoved = false, ignore = false, wasLocked = false;
 const TEXT = { open: 'Opening', close: 'Closed', left: 'Turning left', right: 'Turning right', up: 'Tilting up', down: 'Tilting down',
   hold: 'One hand seen. Move it left, right, up or down', wait: 'Hand seen, hold on', locked: 'Held open. Lower one hand and point with the other', point: 'Point at a part', idle: 'Raise your hands to your chest' };
-let tracker = null, stream = null, running = false;
+let tracker = null, stream = null, running = false, lastBody = null;
 
 const script = src => new Promise((ok, no) => {
   const s = document.createElement('script');
@@ -275,7 +275,8 @@ function onBody(res) {
   const body = finder.accept(res.poseLandmarks ? finder.toPicture(res.poseLandmarks) : null, t);
   if (finder.changed) reader.swap();
   const g = reader.read(body, v.videoWidth / v.videoHeight, t,
-    body ? skinAtHands(zoomed, res.poseLandmarks) : undefined, body ? res.poseWorldLandmarks : null);
+    body ? skinAtHands(zoomed, res.poseLandmarks) : undefined);
+  lastBody = body;
   if (g.mode !== 'idle') used();
   if (!showing) {
     if (g.open !== null) goal.open = g.open;
@@ -289,9 +290,37 @@ function onBody(res) {
   goal.tilt = limitTilt(goal.tilt + g.tilt);
   say(!body ? 'Step into the camera view' : g.mode === 'open' ? `Open ${Math.round(g.open * 100)}%` : TEXT[g.mode]);
   drawBody(body, g.active, g.seen);
-  const next = finder.next(body, t, reader.busy);
+  const next = finder.next(body, t, reader.busy, reader.unsure);
   viewMoved = next.move;
   if (next.other) reader.swap();
+}
+
+// A second detector, in its own frame, that looks closely at one raised hand.
+// It measures the hand for zoom and confirms hands the body tracker doubts.
+let look = null;
+async function loadHand() {
+  if (look) return;
+  const frame = document.createElement('iframe');
+  frame.src = 'hands/index.html'; frame.hidden = true; frame.title = 'Hand detector'; frame.tabIndex = -1;
+  await new Promise((ok, no) => { frame.onload = ok; frame.onerror = no; document.body.append(frame); });
+  await frame.contentWindow.ready;
+  look = frame.contentWindow.look;
+}
+async function lookAtHand(v) {
+  const i = look && lastBody ? reader.wants() : null;
+  if (i === null) return;
+  const W = v.videoWidth, H = v.videoHeight, b = lastBody, at = k => [b[k].x * W, b[k].y * H];
+  const mean = ids => [0, 1].map(k => ids.reduce((s, n) => s + at(n)[k], 0) / ids.length);
+  const gap = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+  const unit = Math.max(gap(at(11), at(12)), 0.72 * gap(mean([11, 12]), mean([23, 24])));
+  const c = mean([15, 17, 19, 21].map(k => k + i)), size = Math.min(unit * 1.8, H);
+  const p = await look(v, c[0] - size / 2, c[1] - size / 2, size);
+  if (!p) return;
+  const d = (m, n) => Math.hypot(p[m].x - p[n].x, p[m].y - p[n].y) * size / H;
+  // It must be the hand we meant, not another one near by.
+  const palm = [0, 5, 9, 13, 17], px = palm.reduce((s, n) => s + p[n].x, 0) / 5 - 0.5, py = palm.reduce((s, n) => s + p[n].y, 0) / 5 - 0.5;
+  if (Math.hypot(px, py) * size > 0.55 * unit) return;
+  reader.sight(i, Math.max(d(0, 5), d(0, 9), d(0, 17), 1.25 * d(5, 17)), performance.now());
 }
 
 async function watch() {
@@ -313,7 +342,7 @@ async function watch() {
             const x = blank.getContext('2d'); x.fillStyle = '#80868a'; x.fillRect(0, 0, blank.width, blank.height);
           }
           try { await tracker.send({ image: blank }); } finally { ignore = false; }
-        }
+        } else await lookAtHand(v);
       }
       catch (err) { console.error(err); failed('Hand tracking stopped. Click to try again.'); return; }
       // Rest as long as the tracker worked, so the 3D view always gets its share.
@@ -360,9 +389,11 @@ async function begin() {
     return;
   }
   try {
-    say('Loading hand tracking, about 16 MB the first time');
+    say('Loading hand tracking, about 32 MB the first time');
     $('video').srcObject = stream; $('cam').hidden = false; await $('video').play(); 
     await loadTracker();
+    // Everything but zoom works without it.
+    await loadHand().catch(err => console.warn('Hand zoom is off', err));
   } catch (err) {
     console.error(err); failed('Hand tracking could not load. Check the connection and try again.'); return;
   }

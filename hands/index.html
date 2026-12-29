@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Hand detector</title></head><body>
+<script src="hands.js"></script>
+<script>
+// Runs in its own frame: the hand and body trackers cannot share one page.
+// look(picture) gives the 21 points of the hand in a square picture, or null.
+const canvas = document.createElement('canvas'); canvas.width = canvas.height = 256;
+const ctx = canvas.getContext('2d');
+let found = null;
+const hands = new Hands({ locateFile: f => f });
+hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+hands.onResults(r => { found = (r.multiHandLandmarks || [])[0] || null; });
+window.look = async (source, x, y, size) => {
+  ctx.fillStyle = '#80868a'; ctx.fillRect(0, 0, 256, 256);
+  if (source) ctx.drawImage(source, x, y, size, size, 0, 0, 256, 256);
+  await hands.send({ image: canvas });
+  return found;
+};
+window.ready = hands.initialize().then(() => window.look(null));
+</script></body></html>

@@ -43,6 +43,11 @@ export class Finder {
   // that person is covered and the search goes on. Returns the body or null.
   accept(body, t) {
     this.fresh = false; this.wrong = false; this.changed = false;
+    // Part of somebody already looked at is not a new person.
+    if (body && !this.locked && this.covered.length) {
+      const p = this.place(body);
+      if (this.covered.some(c => Math.hypot((p.x - c.x) * this.aspect, p.y - c.y) < 0.6 * c.torso)) return null;
+    }
     if (!body || !this.keep) return body;
     if (t - this.keep.t > 1500) { this.keep = null; this.changed = true; return body; }
     const p = this.place(body), k = this.keep;
@@ -57,7 +62,7 @@ export class Finder {
   // body: points in the whole picture, or null. busy: a hand is up or rising.
   // Returns { move, other }: move = the tracker must search again,
   // other = we stopped looking at this person.
-  next(body, t, busy) {
+  next(body, t, busy, unsure = false) {
     const search = other => { this.fresh = true; return { move: true, other }; };
     const stay = { move: false, other: false };
     if (this.wrong) return search(false);
@@ -66,7 +71,9 @@ export class Finder {
       if (++this.misses < (this.locked ? 6 : 1)) return stay;
       this.misses = 0;
       const lost = this.locked;
-      this.turn = lost ? 0 : (this.turn + 1) % this.search.length;
+      // Behind somebody very near, zoomed views would only show parts of them.
+      const near = this.covered.some(c => c.torso > 0.4);
+      this.turn = lost || near ? 0 : (this.turn + 1) % this.search.length;
       this.locked = false; this.torso = null; this.hold = 0;
       if (!lost && this.turn === 0) {
         // Looked everywhere: nobody else is here. Uncover everyone.
@@ -87,7 +94,7 @@ export class Finder {
     else {
       const quiet = t - this.busyAt;
       if (quiet > WAIT_MS) this.keep = null;
-      if (quiet > WAIT_MS && this.looks > 5 && t - this.since > (this.alone ? ALONE_MS : LOOK_MS)) {
+      if (quiet > WAIT_MS && this.looks > 5 && t - this.since > (this.alone ? ALONE_MS : LOOK_MS) * (unsure ? 2 : 1)) {
         // No hand up here: see whether somebody else has one up.
         this.cover(p, t);
         this.locked = false; this.turn = 0; this.torso = null; this.hold = 0;

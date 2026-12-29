@@ -21,8 +21,9 @@ export const TUNING = {
   lockMs: 1100,       // hold both hands apart and still this long to lock it open
   lockFrom: 0.5,      // only when at least this far open
   lockShake: 0.12,    // how much the hands may drift while holding still
-  pushFrom: 0.09,     // metres the hand must come forward before zoom starts
-  pushFull: 0.22,     // further metres for full zoom
+  pushFrom: 0.04,     // metres the hand must come forward (or back) before zoom starts
+  pushPerMetre: 0.022, // more than that for each metre of distance, where sizes are less exact
+  pushFull: 0.20,     // further metres for full zoom
   restMs: 2000,       // no raised hands for this long: close and just fly
 };
 
@@ -46,7 +47,6 @@ class Hand {
   clear() {
     this.fx = new OneEuro(TUNING.minCutoff, TUNING.beta);
     this.fy = new OneEuro(TUNING.minCutoff, TUNING.beta);
-    this.fz = new OneEuro(0.9, 1.5);
     this.upSince = null; this.upFrames = 0; this.seen = -1e9; this.points = null;
   }
   // m: { x, y, level, sure, points } in body units, or null when there is no body.
@@ -63,7 +63,6 @@ class Hand {
     }
     this.fresh = true; this.seen = t;
     this.x = this.fx.next(m.x, dt); this.y = this.fy.next(m.y, dt); this.points = m.points;
-    this.reach = this.fz.next(m.reach, dt);
     if (this.raised) {
       if (m.level > TUNING.dropAt) { this.raised = false; this.upSince = null; }
     } else if (m.level > TUNING.raiseAt) this.upSince = null;
@@ -89,7 +88,8 @@ export class GestureReader {
     this.hands = [new Hand(), new Hand()];
     this.unit = null; this.t = null; this.gapFilter = null; this.gap = null;
     this.touching = false; this.twoAt = -1e9; this.alone = 0; this.turner = null; this.busyAt = -1e9; this.recent = [];
-    this.locked = false; this.steady = null; this.base = null;
+    this.locked = false; this.steady = null;
+    this.close = null; this.ref = null; this.zoom = 0;
   }
 
   // Somebody else is being looked at: start afresh with them.
@@ -98,18 +98,44 @@ export class GestureReader {
     this.reset(); this.busyAt = busyAt;
   }
 
+  // The hand detector looked at hand i and measured its size in the picture,
+  // in frame heights. A hand looks bigger as it comes closer.
+  sight(i, size, t) {
+    let c = this.close;
+    if (!c || c.i !== i || t - c.t > 700) c = this.close = { i, last: [], filter: new OneEuro(1.6, 3), t, count: 0 };
+    c.last.push(size); if (c.last.length > 3) c.last.shift();
+    const middle = [...c.last].sort((a, b) => a - b)[c.last.length >> 1];
+    c.size = c.filter.next(middle, Math.min(0.3, Math.max(0.01, (t - c.t) / 1000 || 1 / 30)));
+    c.t = t; c.count++;
+  }
+
+  // Which hand should the detector look at next? The one in use, or one that
+  // seems to be up but that the body tracker is not sure about.
+  wants() {
+    const list = this.hands.map((h, i) => i).filter(i => this.maybe?.[i]);
+    const up = this.hands.map((h, i) => i).filter(i => this.hands[i].raised);
+    if (up.length === 1 && !list.includes(up[0])) list.push(up[0]);
+    if (!list.length) return null;
+    this.lookTurn = (this.lookTurn || 0) + 1;
+    return list[this.lookTurn % list.length];
+  }
+
   get busy() { return this.hands.some(h => h.raised || (h.fresh && h.upSince !== null)); }
+  // A hand that may be up but is not proven yet: worth waiting for.
+  get unsure() { return !!this.maybe?.some(Boolean); }
 
   // body: 33 pose points, or null. Returns { mode, open, turn, tilt, active }.
   // zoom 0 to 1, or null to stay; pointer is where one hand points, -1 to 1.
-  // world: the same points in metres. One hand closes the drone unless it was locked
+  // One hand closes the drone unless it was locked
   // open by holding both hands apart. open is null when it should stay as it is;
   // skin: share of skin seen at each hand. turn and tilt are radians to add; seen
   // says which arms are really visible; active says which arms [left, right] control it.
-  read(body, aspect, t, skin = [1, 1], world = null) {
+  read(body, aspect, t, skin = [1, 1]) {
     const dt = this.t === null ? 1 / 30 : Math.min(0.3, Math.max(0.005, (t - this.t) / 1000));
     this.t = t;
-    const m = body ? this.measure(body, aspect, dt, skin, world) : [null, null];
+    const m = body ? this.measure(body, aspect, dt, skin, t) : [null, null];
+    // Up at the chest, but not proven: worth a closer look.
+    this.maybe = m.map((q, i) => !!q && q.level < TUNING.raiseAt + 0.05 && q.sure < TUNING.seeAt && (body[15 + i].visibility ?? 1) > 0.3);
     this.hands.forEach((h, i) => h.update(m[i], dt, t, this.hands[1 - i]));
     const out = { open: null, turn: 0, tilt: 0, zoom: null, pointer: null, ...this.decide(t, dt) };
     if (out.mode !== 'idle') this.busyAt = t;
@@ -123,7 +149,7 @@ export class GestureReader {
     return out;
   }
 
-  measure(body, aspect, dt, skin, world) {
+  measure(body, aspect, dt, skin, t) {
     const p = body.map(q => ({ x: (1 - q.x) * aspect, y: q.y }));
     const chest = mid(p[11], p[12]), hips = mid(p[23], p[24]);
     // Shoulders look narrow when someone stands sideways, so the torso helps out.
@@ -136,8 +162,8 @@ export class GestureReader {
       return {
         // Relative to the chest, so stepping sideways does not turn the drone.
         x: (c.x - chest.x) / u, y: (c.y - chest.y) / u, level: (c.y - chest.y) / torso,
-        sure: proof(body, i, skin[i]),
-        reach: world ? world[11 + i].z - world[15 + i].z : 0, // metres in front of the shoulder
+        // A hand found by the detector is real, whatever the body tracker says.
+        sure: this.close && this.close.i === i && t - this.close.t < 450 ? 1.3 : proof(body, i, skin[i]),
         points: points.map(q => ({ x: (q.x - chest.x) / u, y: (q.y - chest.y) / u })),
       };
     });
@@ -193,7 +219,7 @@ export class GestureReader {
       return { mode: 'point', open: 1, zoom: 0, pointer: { x: at((h.x - side) * 1.15), y: at((h.y - 0.15) * 1.5) } };
     }
     if (t - this.twoAt < TUNING.settleMs || this.alone < 3 || this.turner !== h) {
-      this.turner = h; this.ax = h.x; this.ay = h.y; this.base = h.reach;
+      this.turner = h; this.ax = h.x; this.ay = h.y; this.ref = null; this.zoom = 0; this.wasZooming = false;
       return { mode: 'wait' };
     }
     // Hands move in arcs, so only the main direction counts: a sideways sweep
@@ -201,18 +227,47 @@ export class GestureReader {
     const vx = Math.abs(h.fx.dx), vy = Math.abs(h.fy.dx);
     if (vy < 0.7 * vx) this.ay = h.y;
     if (vx < 0.7 * vy) this.ax = h.x;
-    // Pushing the hand forward zooms. It also shifts the hand a little in the
-    // picture, so that shift must not turn the drone.
-    this.base = Math.min(this.base, h.reach);
-    const zoom = clamp01((h.reach - this.base - TUNING.pushFrom) / TUNING.pushFull);
-    if (Math.abs(h.fz.dx) / 0.36 > 0.8 * Math.max(vx, vy)) { this.ax = h.x; this.ay = h.y; }
+    const pushing = this.push(h, t, Math.max(vx, vy));
+    if (pushing) { this.ax = h.x; this.ay = h.y; }
     // Only travel beyond the calm zone moves the drone.
     const beyond = (d, band) => Math.sign(d) * Math.max(0, Math.abs(d) - band);
     const dx = beyond(h.x - this.ax, TUNING.turnBand), dy = beyond(h.y - this.ay, TUNING.tiltBand);
     this.ax += dx; this.ay += dy;
-    this.recent = this.recent.filter(r => t - r.t < 700);
-    this.recent.push({ t, tilt: dy * TUNING.tiltPerUnit });
+    // A hand coming forward also rises in the picture. Once zoom starts, take
+    // that tilt back, and keep the tilt still for as long as the zoom is on.
+    let tilt = dy * TUNING.tiltPerUnit;
+    const zooming = Math.abs(this.zoom) > 0.05;
+    this.recent = this.recent.filter(r => t - r.t < 1000);
+    if (zooming) {
+      tilt = this.wasZooming ? 0 : -this.recent.reduce((s, r) => s + r.tilt, 0);
+      this.recent = [];
+    } else this.recent.push({ t, tilt });
+    this.wasZooming = zooming;
     const mode = !dx && !dy ? 'hold' : Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
-    return { mode, open: 0, zoom, turn: dx * TUNING.turnPerUnit, tilt: dy * TUNING.tiltPerUnit };
+    return { mode, open: 0, zoom: this.zoom, turn: dx * TUNING.turnPerUnit, tilt };
+  }
+
+  // Zoom from how far the hand came forward since it was raised. Returns true
+  // while the hand mainly moves to or from the camera, so it does not also turn.
+  push(h, t, sideways) {
+    const c = this.close, i = this.hands.indexOf(h);
+    if (!c || c.i !== i || t - c.t > 450) { this.lastDepth = null; return false; }
+    if (!this.ref) {
+      this.refCount ??= c.count;
+      if (c.count < this.refCount) this.refCount = c.count;
+      if (c.count - this.refCount < 5) return false;
+      // Shoulders are about 0.33 m apart, which gives the distance to the camera.
+      this.ref = { size: c.size, away: Math.min(6, 0.42 / this.unit) }; this.refCount = null;
+    }
+    const { size, away } = this.ref, near = Math.max(0.3, away - 0.2);
+    const depth = near * (1 - size / c.size), start = TUNING.pushFrom + TUNING.pushPerMetre * away;
+    const speed = this.lastDepth ? (depth - this.lastDepth.v) / Math.max(0.02, (t - this.lastDepth.t) / 1000) : 0;
+    this.lastDepth = { v: depth, t };
+    // During a fast sideways sweep the size is blurred: keep the zoom as it is.
+    if (sideways < 1.2) {
+      const over = Math.sign(depth) * Math.max(0, Math.abs(depth) - start) / TUNING.pushFull;
+      this.zoom = Math.min(1, Math.max(-0.6, over));
+    }
+    return Math.abs(speed) / 0.36 > 0.8 * sideways;
   }
 }

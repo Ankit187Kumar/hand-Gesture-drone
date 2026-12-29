@@ -25,6 +25,7 @@ Keys: C shows the camera preview, M turns sound on or off, Esc stops the camera.
 - `sound.js`: propeller hum and clicks
 - `skin.js`: checks that a hand is really visible
 - `pose/`: MediaPipe Pose body tracking (Apache-2.0)
+- `hands/`: MediaPipe Hands (Apache-2.0), used in its own frame to measure the raised hand for zoom
 - `drone.glb` and the `.jpg` files: drone model and its textures
 
 The camera starts by itself when the page opens; the browser asks for permission the first time. Double tap the page for full screen and again for normal; one tap retries the camera if it was refused.
