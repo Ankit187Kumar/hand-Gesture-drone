@@ -22,7 +22,7 @@ body{margin:0;overflow:hidden;background:linear-gradient(#4f9ac6,#a9d3e8 72%,#c9
 #tag::after{content:"";position:absolute;left:50%;top:100%;width:3px;height:28px;margin-left:-1.5px;background:#10212b}
 /* Kept for screen readers; never visible. */
 #state{position:fixed;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none;margin:0}
-/* Camera feed, to check hand positions. Hidden by the class "clean" on <body>; the C key shows or hides it. */
+/* Camera feed, to check hand positions. Add class="clean" to <body> to hide it at the start; the C key shows or hides it. */
 #test{position:fixed;right:20px;bottom:20px;width:min(280px,44vw);display:grid;gap:10px}
 .clean #test{opacity:0;pointer-events:none}
 #cam{position:relative;aspect-ratio:16/9;border-radius:8px;overflow:hidden;background:#10212b}
@@ -31,7 +31,7 @@ body{margin:0;overflow:hidden;background:linear-gradient(#4f9ac6,#a9d3e8 72%,#c9
 /* Shown for a moment only when the camera cannot start. */
 #fail{position:fixed;left:50%;bottom:32px;width:48px;height:48px;margin-left:-24px;fill:none;stroke:#b3262b;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;opacity:0;transition:opacity .4s;pointer-events:none}
 #fail.on{opacity:1}
-</style></head><body class="clean">
+</style></head><body>
 <canvas id="view" tabindex="0" role="img" aria-label="3D drone. Drag to turn it, click for full screen."></canvas>
 <img id="logo" src="logo.webp" width="900" height="134" alt="Holobox 911">
 <svg id="signs" viewBox="0 0 200 170" aria-hidden="true">
