@@ -9,7 +9,7 @@ A full-screen 3D drone controlled by hand movements through the webcam. Works fr
 | One hand left, right, up, down | Closes and turns or tilts |
 | Two hands apart, held still for a second | Locks open; then point with one hand to see part names |
 | One hand pushed towards the camera | Zooms in |
-| Hands down | Closes and keeps flying; after 6 seconds it performs by itself |
+| Hands down | Closes and keeps flying; after 5 seconds it returns to the start position, and after 10 it performs by itself |
 
 It follows whoever raises a hand and ignores people standing with their hands down.
 

@@ -99,12 +99,14 @@ async function loadDrone() {
 }
 
 /* ---------- Motion ---------- */
-const goal = { yaw: 0.6, open: 0, tilt: 0.3, zoom: 0 };
+const HOME = { yaw: 0.6, open: 0, tilt: 0.3, zoom: 0 };
+const goal = { ...HOME };
 const now = { ...goal }, speed = { yaw: 0, open: 0, tilt: 0, zoom: 0 };
 let aim = null;              // where one hand points, when locked open
 
 // The show: after a while without hands the drone performs by itself.
-const SHOW_AFTER = 6;        // seconds without anyone using it
+const RESET_AFTER = 5;       // seconds without a raised hand: back to the start position
+const SHOW_AFTER = 10;       // seconds without anyone using it
 let quiet = SHOW_AFTER - 1.5, showTime = 0, showYaw = 0, showing = false, showPartId = null;
 function used() {
   quiet = 0;
@@ -115,7 +117,15 @@ function used() {
 function perform(dt) {
   if (!mixer) return;
   if (!showing) {
-    if ((quiet += dt) < SHOW_AFTER) return;
+    const before = quiet;
+    quiet += dt;
+    if (before < RESET_AFTER && quiet >= RESET_AFTER) {
+      // The shortest way round, however often it was turned.
+      const turns = Math.round((goal.yaw - HOME.yaw) / (2 * Math.PI));
+      Object.assign(goal, HOME, { yaw: HOME.yaw + turns * 2 * Math.PI });
+      aim = null;
+    }
+    if (quiet < SHOW_AFTER) return;
     showing = true; showTime = 0; showYaw = goal.yaw; aim = null;
   }
   const s = showFrame(showTime += dt);
@@ -149,7 +159,8 @@ function frame(t) {
   step(Math.min(0.05, (t - last) / 1000)); last = t;
 }
 function step(dt) {
-  ease('yaw', 8, dt); ease('open', 5, dt); ease('tilt', 8, dt); ease('zoom', 5, dt);
+  const calm = quiet >= RESET_AFTER && !showing ? 3 : 8; // glide back gently
+  ease('yaw', calm, dt); ease('open', 5, dt); ease('tilt', calm, dt); ease('zoom', 5, dt);
   perform(dt);
   // Pointing at the left or right edge turns the drone, to reach the far side.
   if (aim && Math.abs(aim.x) > 0.9) goal.yaw += Math.sign(aim.x) * 0.7 * dt;
