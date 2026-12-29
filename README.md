@@ -27,7 +27,7 @@ Keys: C shows the camera preview, M turns sound on or off, Esc stops the camera.
 - `pose/`: MediaPipe Pose body tracking (Apache-2.0)
 - `drone.glb` and the `.jpg` files: drone model and its textures
 
-The camera starts by itself when the page opens; the browser asks for permission the first time. Click the page once for full screen; the same click retries the camera if it was refused.
+The camera starts by itself when the page opens; the browser asks for permission the first time. Double tap the page for full screen and again for normal; one tap retries the camera if it was refused.
 
 The camera preview is on for testing. Click the bottom right corner (an invisible button) or press C to hide or show it; the choice is remembered on that computer. To hide it from the start, add `class="clean"` to `<body>` in `index.html`.
 

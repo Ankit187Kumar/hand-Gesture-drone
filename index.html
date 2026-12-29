@@ -20,6 +20,14 @@ body{margin:0;overflow:hidden;background:linear-gradient(#4f9ac6,#a9d3e8 72%,#c9
 #dot{width:44px;height:44px;margin:-22px 0 0 -22px;border-radius:50%;border:4px solid #fff;background:rgba(255,255,255,.25);box-shadow:0 0 0 2px #10212b}
 #tag{transform:translate(-50%,calc(-100% - 34px));padding:.35em .8em;border-radius:.4em;background:#10212b;color:#fff;font:700 clamp(18px,2vw,40px)/1.2 Montserrat,system-ui,sans-serif;white-space:nowrap}
 #tag::after{content:"";position:absolute;left:50%;top:100%;width:3px;height:28px;margin-left:-1.5px;background:#10212b}
+/* Tall screens, such as a 1080 x 1920 holobox. */
+@media (orientation:portrait){
+#logo{width:min(50vw,560px);top:3.2vh}
+#signs{height:clamp(120px,19vh,380px);bottom:4vh}
+#tag{font-size:clamp(18px,4vw,46px)}
+#dot{width:64px;height:64px;margin:-32px 0 0 -32px}
+#test{width:min(34vw,380px)}
+}
 /* Kept for screen readers; never visible. */
 #state{position:fixed;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none;margin:0}
 /* Camera feed, to check hand positions. Add class="clean" to <body> to hide it at the start; the corner button or the C key shows or hides it. */
@@ -34,7 +42,7 @@ body{margin:0;overflow:hidden;background:linear-gradient(#4f9ac6,#a9d3e8 72%,#c9
 #fail{position:fixed;left:50%;bottom:32px;width:48px;height:48px;margin-left:-24px;fill:none;stroke:#b3262b;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;opacity:0;transition:opacity .4s;pointer-events:none}
 #fail.on{opacity:1}
 </style></head><body>
-<canvas id="view" tabindex="0" role="img" aria-label="3D drone. Drag to turn it, click for full screen."></canvas>
+<canvas id="view" tabindex="0" role="img" aria-label="3D drone. Drag to turn it, double tap for full screen."></canvas>
 <img id="logo" src="logo.webp" width="900" height="134" alt="Holobox 911">
 <svg id="signs" viewBox="0 0 200 170" aria-hidden="true">
 <defs><g id="hand" stroke-linecap="round" stroke-linejoin="round"><path fill="none" d="M-10.8 0V-15M-3.6 -2V-21M3.6 -2V-20M10.8 0V-14M-9 11L-19 1"/><path fill="#fff" d="M-10.5 0H10.5V12Q10.5 17 5 17H-4Q-10.5 17 -10.5 10Z"/></g></defs>

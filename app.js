@@ -171,7 +171,7 @@ function step(dt) {
   }
   pivot.rotation.y = now.yaw;
   shadow.material.opacity = (1 - 0.35 * o) * Math.min(1, Math.max(0, now.tilt * 8 + 0.4)); // no ground from below
-  const narrow = Math.max(1, 1.45 / camera.aspect);
+  const narrow = Math.max(1, (1.34 - 0.26 * o) / camera.aspect); // fill the width of a tall screen
   const far = (4.3 + 2.0 * o + 1.7 * Math.sin(now.tilt) ** 2) * narrow * (1 - 0.42 * Math.min(1, Math.max(0, now.zoom))), y = -0.22 + 0.36 * o;
   camera.position.set(0, y + far * Math.sin(now.tilt), far * Math.cos(now.tilt));
   camera.lookAt(0, y, 0);
@@ -195,9 +195,17 @@ $('view').addEventListener('pointermove', e => {
   goal.yaw += e.movementX * 0.009;
   goal.tilt = limitTilt(goal.tilt + e.movementY * 0.006);
 });
-// Browsers allow full screen only after a click. The camera starts by itself;
-// if it was refused or stopped, the same click tries again.
-$('view').addEventListener('click', () => { if (travel < 6) { fullscreen(); start(); } });
+// Double tap: full screen, and double tap again: normal. Taps are timed here
+// because some touch screens do not report a double click.
+// The camera starts by itself; if it was refused or stopped, one tap tries again.
+let tap = { t: -1e9, x: 0, y: 0 };
+$('view').addEventListener('click', e => {
+  if (travel > 12) return;
+  start();
+  const t = performance.now(), twice = t - tap.t < 450 && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 80;
+  tap = twice ? { t: -1e9, x: 0, y: 0 } : { t, x: e.clientX, y: e.clientY };
+  if (twice) fullscreen();
+});
 addEventListener('pointerup', wakeSound);
 // The camera feed: hidden or shown, and remembered on this computer.
 function toggleFeed() {
@@ -328,7 +336,10 @@ function failed(text) {
   stop(); say(text);
   $('fail').classList.add('on'); setTimeout(() => $('fail').classList.remove('on'), 4000);
 }
-const fullscreen = () => { if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {}); };
+const fullscreen = () => {
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  else document.documentElement.requestFullscreen?.().catch(() => {});
+};
 
 let starting = false;
 async function start() {
